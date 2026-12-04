@@ -7,14 +7,6 @@ Docker or Node 22+ runs.
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/gsc-gets)
 
-This is a trimmed fork of [OpenGSC](https://github.com/fenjo26/OpenGSC) (MIT). It removes:
-- the link-buying, PBN, expired-domain, mass-indexing and AI content-generation features;
-- the non-English translations;
-- the author's affiliate and donation links;
-- the self-updater and the internet installer.
-
-The data-collection core is unchanged.
-
 ## What it does
 
 **Search Console analytics**
@@ -24,7 +16,7 @@ The data-collection core is unchanged.
 - GA4 and Microsoft Clarity panels, plus Bing Webmaster and Yandex Webmaster data where those are connected.
 
 **Rank and SERP tracking**
-- Rank tracker with scheduled checks (A-Parser, DataForSEO, SearXNG or another SERP provider).
+- Rank tracker with scheduled checks through Serper.dev, DataForSEO, ScrapingRobot or a self-hosted A-Parser.
 - SERP monitor: tracks who ranks for a keyword set and what changed between captures.
 - Local SEO: map-pack grid checks and NAP consistency.
 - Competitor comparison.
@@ -126,14 +118,14 @@ npm start                 # listens on $BIND_ADDR:$PORT only
 
 Every page requires sign-in, except share links you create yourself.
 
-## Security changes in this fork
+## Security
 
 - **Outbound fetches:** fetches of user-supplied URLs go through `src/lib/security/safeFetch.ts`. It blocks loopback, LAN and cloud-metadata addresses unless `GSCGETS_ALLOW_PRIVATE_TARGETS=1`.
 - **Metrics balance check:** custom gateway URLs are validated the same way, and the check needs the `spend` permission.
 - **Share links:** a guest can only query search-engine data for the site the link was issued for.
 - **Rate limiting:** no forwarding header is trusted unless `GSCGETS_CLIENT_IP_HEADER` names one.
 - **Secret:** signed share links refuse to work without a real `NEXTAUTH_SECRET`.
-- **Upstream calls:** no code fetches or runs anything from the upstream project. There is no updater and no telemetry.
+- **No phoning home:** there is no self-updater and no telemetry.
 
 ## Development
 
@@ -143,10 +135,10 @@ npm run test:unit      # node:test suites
 npm run lint
 ```
 
-Three date tests fail upstream as well, because they depend on the local timezone. They are in `periodWindow` and in `serpmon/domains` (`ageMonths`).
+Three date tests depend on the local timezone and can fail outside UTC. They are in `periodWindow` and in `serpmon/domains` (`ageMonths`).
 
 More setup detail is in `docs/`: GA4, search engines, MCP, metrics providers, reports, uptime, local SEO and the extension.
 
 ## License
 
-MIT, see `LICENSE`. Original work © OpenGSC contributors.
+MIT, see `LICENSE`.
