@@ -5,7 +5,6 @@ import {
 } from "./render";
 import type { ReportData } from "./collect";
 import type { ReportSectionId } from "./sections";
-import { REPORT_FMT_INT, REPORT_L } from "./i18n";
 
 // ─── fixtures ─────────────────────────────────────────────────────────────────
 
@@ -74,7 +73,7 @@ test("the snapshot is self-contained: inline CSS, inline SVG chart, A4 print rul
   assert.ok(html.includes("<style>"));
   assert.ok(html.includes("@page"));
   assert.ok(html.includes("size: A4"));
-  assert.ok(html.includes("break-before: page"));
+  assert.ok(html.includes("break-inside: avoid"));
   assert.ok(html.includes("<svg"));
   // No external resource of any kind.
   assert.ok(!/<link\s/i.test(html));
@@ -105,22 +104,23 @@ test("deterministic: the same input renders byte-identical HTML", () => {
 
 // ─── no data ≠ 0 ──────────────────────────────────────────────────────────────
 
-test("a section without data shows the no-data pill, never a zero", () => {
+test("a client section without data is left out, never shown as a zero", () => {
   const data = fixtureData();
   delete data.queries; // tracked, but nothing collected for the period
   const html = render({ data });
-  assert.ok(html.includes("No data for this period"), "the queries section carries the pill");
+  assert.ok(!html.includes("What people searched to find you"), "the empty queries section is omitted");
   // The numeric sections that DO have data still show their numbers.
   assert.ok(html.includes("1,180"));
   assert.ok(html.includes("#2"));
 });
 
-test("a period with no previous traffic shows an em dash, not +0%", () => {
+test("a period with no previous traffic says so instead of +0%", () => {
   const data = fixtureData();
   data.traffic!.previous = null;
   const html = render({ data });
-  assert.ok(html.includes("vs prev: —"));
+  assert.ok(html.includes("No prior 30d data"));
   assert.ok(!html.includes("+0%"));
+  assert.ok(!html.includes("0% vs"));
 });
 
 test("clicks of zero draw a baseline tick, not an invisible bar", () => {
@@ -214,8 +214,9 @@ test("GSC sections state the Search Console dates they cover when they differ fr
   const d = fixtureData();
   d.window = { ...d.window, searchFrom: "2026-08-24", searchTo: "2026-09-22" };
   assert.match(searchDates(d), /2026-08-24 — 2026-09-22/);
-  const html = render({ data: d, sections: ["traffic", "queries", "audit"] });
-  assert.equal(html.match(/Google Search Console data:/g)?.length, 2); // traffic + queries, not audit
+  // The client report states the Search Console dates once, in the header.
+  const html = render({ data: d, sections: ["traffic", "queries"] });
+  assert.ok(html.includes("2026-08-24 – 2026-09-22"));
 });
 
 test("snapshots frozen before #27 (no search dates) render without the note", () => {
@@ -227,7 +228,44 @@ test("snapshots frozen before #27 (no search dates) render without the note", ()
 test("default render stays English: lang attribute, section titles, summary", () => {
   const html = render();
   assert.ok(html.includes('<html lang="en">'));
-  assert.ok(html.includes("Top queries"));
-  assert.ok(html.includes("vs prev:"));
+  assert.ok(html.includes("What people searched to find you"));
+  assert.ok(html.includes("vs prior 30d"));
   assert.ok(html.includes("Generated 2026-09-25"));
+});
+
+// ─── the client-facing report ────────────────────────────────────────────────
+
+test("the client report leads with results in plain words and keeps SEO jargon out", () => {
+  const d = fixtureData();
+  d.gbp = { current: { calls: 96, directions: 41, websiteClicks: 188, views: 12400 }, previous: { calls: 81, directions: 44, websiteClicks: 150, views: 0 }, yearAgo: null };
+  d.leads = { current: { total: 42, fromGoogleSearch: 20 }, previous: { total: 35, fromGoogleSearch: 18 }, yearAgo: null, byEvent: [{ name: "generate_lead", count: 42 }] };
+  const html = render({ data: d, sections: ["summary", "traffic", "queries", "positions", "work_done"] });
+  assert.ok(html.includes("Leads from the website"));
+  assert.ok(html.includes("Calls from Google"));
+  assert.ok(html.includes("42 leads"));
+  for (const jargon of ["CTR", "Avg position", "Impressions", "Indexing"]) assert.ok(!html.includes(jargon), jargon);
+});
+
+test("problems stay out of the client copy and appear only in the internal preview box", () => {
+  const sent = render();
+  assert.ok(!sent.includes("dropped out of the Google index"));
+  assert.ok(!sent.includes("Only you see this"));
+  const preview = renderReportHTML({ title: "t", sections: SECTIONS_ALL, data: fixtureData(), internal: true, generatedAt: "2026-09-25T09:00:00.000Z" });
+  assert.ok(preview.includes("Only you see this"));
+  assert.ok(preview.includes("dropped out of the Google index"));
+});
+
+test("an operator-edited summary replaces the automatic one", () => {
+  const html = renderReportHTML({ title: "t", sections: ["summary"], data: fixtureData(), summaryText: "A quiet month & a good one.", generatedAt: "2026-09-25T09:00:00.000Z" });
+  assert.ok(html.includes("A quiet month &amp; a good one."));
+  assert.ok(!html.includes("Google search sent"));
+});
+
+test("changePhrase names what it compares with and never invents a baseline", async () => {
+  const { changePhrase } = await import("./render");
+  assert.equal(changePhrase(118, 100, "October"), "up 18% from October");
+  assert.equal(changePhrase(96, 100, "October"), "down 4% from October");
+  assert.equal(changePhrase(101, 100, "October"), "about the same as October");
+  assert.equal(changePhrase(50, null, "October"), null);
+  assert.equal(changePhrase(50, 0, "October"), null);
 });

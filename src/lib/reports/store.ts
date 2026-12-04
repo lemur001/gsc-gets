@@ -15,8 +15,8 @@ import { DEFAULT_BRANDING, parseBranding, type ReportBranding } from "./branding
 import { parseSections, parseTemplate, REPORT_TEMPLATES, type ReportSectionId, type ReportTemplateId } from "./sections";
 import { nextSendAt, parseRecipients, validSendDay, type ReportSchedule } from "./schedule";
 import { collectReportData, reportWindow, type ReportData } from "./collect";
-import { buildSummary, renderReportHTML } from "./render";
-import { normalizeReportLang, REPORT_FMT_INT, REPORT_L, type ReportLang } from "./i18n";
+import { buildClientSummary, renderReportHTML } from "./render";
+import { normalizeReportLang, type ReportLang } from "./i18n";
 import { renderReportPdf } from "./pdf";
 import { buildReportEmail, isSmtpConfigured, sendReportEmail } from "./mail";
 
@@ -37,7 +37,8 @@ export function reportsSchemaMissing(error: unknown): boolean {
   );
 }
 
-export const PERIOD_DAYS = [7, 30, 90] as const;
+// 31 = the last full calendar month (window.ts PERIOD_LAST_MONTH), not 31 rolling days.
+export const PERIOD_DAYS = [7, 30, 31, 90] as const;
 
 // ─── read ─────────────────────────────────────────────────────────────────────
 
@@ -150,7 +151,7 @@ function validateInput(body: ReportInput): { error: string } | { value: Required
   const template = parseTemplate(body.template);
   let sections = parseSections(body.sections);
   if (!sections.length) sections = REPORT_TEMPLATES[template];
-  const periodDays = PERIOD_DAYS.includes(Number(body.periodDays) as 7 | 30 | 90) ? Number(body.periodDays) : 30;
+  const periodDays = PERIOD_DAYS.includes(Number(body.periodDays) as (typeof PERIOD_DAYS)[number]) ? Number(body.periodDays) : 30;
   const scheduleRaw = String(body.schedule ?? "off");
   const schedule = (["off", "weekly", "monthly"].includes(scheduleRaw) ? scheduleRaw : "off") as ReportSchedule;
   const { to, invalid } = parseRecipients(body.recipients);
@@ -263,22 +264,40 @@ export async function saveBranding(userId: string, raw: unknown): Promise<{ bran
 
 // ─── render / snapshot / send ─────────────────────────────────────────────────
 
-export interface RenderedRun { html: string; data: ReportData }
+export interface RenderedRun { html: string; data: ReportData; summary: string }
 
-/** Live render (no snapshot). Used by Preview — the operator sees exactly what will freeze. */
-export async function renderPreview(userId: string, id: string): Promise<RenderedRun | { error: string }> {
+/** Data the operator-only notes read even when those sections are not in the client report. */
+const INTERNAL_SECTIONS = ["indexing", "audit", "uptime", "backlinks", "positions", "queries"];
+
+/**
+ * Live render (no snapshot). Used by Preview: the client report exactly as it would be sent,
+ * plus the operator-only box of problems on top. `summary` overrides the automatic opening
+ * paragraph, the same way Send does.
+ */
+export async function renderPreview(userId: string, id: string, opts: { summary?: string } = {}): Promise<RenderedRun | { error: string }> {
   const r: Row | null = await db.clientReport.findFirst({ where: { id, userId } });
   if (!r) return { error: "not_found" };
   const sections = parseSections(JSON.parse(r.sections ?? "[]"));
   const w = reportWindow(Number(r.periodDays) || 30);
   const branding = await getBranding(userId);
-  const data = await collectReportData(userId, String(r.siteId), w, sections);
+  const data = await collectReportData(userId, String(r.siteId), w, [...new Set([...sections, ...INTERNAL_SECTIONS])]);
+  const summary = (opts.summary ?? "").trim() || buildClientSummary(data);
   const html = renderReportHTML({
-    title: String(r.title ?? ""), sections, data, branding,
+    title: String(r.title ?? ""), sections, data, branding, summaryText: summary, internal: true,
     notes: String(r.notes ?? ""), generatedAt: new Date().toISOString(),
     lang: normalizeReportLang(r.lang),
   });
-  return { html, data };
+  return { html, data, summary };
+}
+
+/** The automatic opening paragraph for the period a send would cover now. */
+export async function draftSummary(userId: string, id: string): Promise<{ summary: string } | { error: string }> {
+  const r: Row | null = await db.clientReport.findFirst({ where: { id, userId } });
+  if (!r) return { error: "not_found" };
+  const sections = parseSections(JSON.parse(r.sections ?? "[]"));
+  const w = reportWindow(Number(r.periodDays) || 30);
+  const data = await collectReportData(userId, String(r.siteId), w, [...new Set([...sections, "summary", "positions", "queries"])]);
+  return { summary: buildClientSummary(data) };
 }
 
 export interface RunResult {
@@ -293,7 +312,7 @@ export interface RunResult {
  * e-mail the recipients → notify the owner. `send: false` (preview-grade snapshot for
  * instances without SMTP) still stores the run — the report exists, only the mail is off.
  */
-export async function createAndSendRun(userId: string, id: string, opts: { send: boolean; lang?: string }): Promise<RunResult | { error: string }> {
+export async function createAndSendRun(userId: string, id: string, opts: { send: boolean; lang?: string; summary?: string }): Promise<RunResult | { error: string }> {
   const r: Row | null = await db.clientReport.findFirst({ where: { id, userId } });
   if (!r) return { error: "not_found" };
   const sections = parseSections(JSON.parse(r.sections ?? "[]"));
@@ -303,8 +322,11 @@ export async function createAndSendRun(userId: string, id: string, opts: { send:
   // The client-facing artifacts speak the report's own language (issue #36); opts.lang stays
   // what it always was — the language of the owner's receipt notification.
   const reportLang = normalizeReportLang(r.lang);
+  // The operator's edited paragraph when they reviewed it; the automatic draft otherwise
+  // (scheduled sends). Capped so a paste accident cannot bloat the snapshot.
+  const summaryText = (opts.summary ?? "").trim().slice(0, 4000) || buildClientSummary(data);
   const html = renderReportHTML({
-    title: String(r.title ?? ""), sections, data, branding,
+    title: String(r.title ?? ""), sections, data, branding, summaryText,
     notes: String(r.notes ?? ""), generatedAt: new Date().toISOString(),
     lang: reportLang,
   });
@@ -323,8 +345,6 @@ export async function createAndSendRun(userId: string, id: string, opts: { send:
     if (!to.length) {
       error = "no_recipients";
     } else {
-      const L = REPORT_L[reportLang];
-      const summary = buildSummary(data, L, REPORT_FMT_INT[reportLang]);
       const clientUrl = r.shareToken ? `${instanceUrl()}/share/report/${r.shareToken}` : null;
       const mail = buildReportEmail(
         {
@@ -333,7 +353,8 @@ export async function createAndSendRun(userId: string, id: string, opts: { send:
           clientUrl, lang: reportLang,
           branding: { companyName: branding.companyName, accentColor: branding.accentColor, footer: branding.footer },
         },
-        [summary.direction, summary.win, summary.priority].filter((s): s is string => Boolean(s)),
+        // The same plain-English paragraph the report opens with. Problems never go in the e-mail.
+        summaryText ? [summaryText] : [],
       );
       const res = await sendReportEmail(userId, { ...mail, to });
       if (res.ok) {

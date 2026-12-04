@@ -5,12 +5,14 @@ import { NextResponse } from "next/server";
 import { workspaceUserId } from "@/lib/team/workspace";
 import { renderPreview, reportsSchemaMissing } from "@/lib/reports/store";
 
-export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const userId = await workspaceUserId();
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await context.params;
   try {
-    const res = await renderPreview(userId, id);
+    // ?summary= previews the operator's edited paragraph before sending it.
+    const summary = new URL(req.url).searchParams.get("summary") ?? undefined;
+    const res = await renderPreview(userId, id, { summary: summary?.slice(0, 4000) });
     if ("error" in res) {
       const status = res.error === "not_found" ? 404 : 400;
       return NextResponse.json({ error: res.error }, { status });

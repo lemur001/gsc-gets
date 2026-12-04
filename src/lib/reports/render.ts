@@ -56,8 +56,6 @@ export function escapeHtml(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
-const fmtPct = (n: number | null, digits = 1): string =>
-  n == null ? "—" : `${(n * 100).toFixed(digits)}%`;
 
 const fmtDate = (iso: string): string => iso.slice(0, 10);
 
@@ -76,7 +74,7 @@ const signedOf = (fi: (n: number) => string) => (n: number): string =>
 // ─── deterministic summary ────────────────────────────────────────────────────
 
 export interface SummaryLine { label: string; text: string }
-export interface SummaryResult { direction: string | null; win: string | null; priority: string | null }
+export interface SummaryResult { direction: string | null; win: string | null; priority: string | null; priorities?: string[] }
 
 /**
  * The "AI summary" without the AI: direction, best win and the top priority, read straight
@@ -138,6 +136,7 @@ export function buildSummary(data: ReportData, L: ReportTpl = REPORT_L.en, fi: (
     priorities.push(L.prioUptime(fi(data.uptime.incidents.length), fmtDate(last.startedAt), last.cause));
   }
   parts.priority = priorities[0] ?? null;
+  parts.priorities = priorities;
   return parts;
 }
 
@@ -244,33 +243,306 @@ export function clicksSvg(points: { date: string; clicks: number }[], accent: st
   return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(L.dailyClicks)}" xmlns="http://www.w3.org/2000/svg">${bars}${labels}</svg>`;
 }
 
+// ─── client-facing language ───────────────────────────────────────────────────
+//
+// The client report speaks in results and plain words: leads, calls, visitors. Every
+// comparison names what it compares with ("from October", "from November 2025"), and the
+// SEO vocabulary (CTR, impressions, average position, indexing) stays out of it.
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Names for "this period", "the period before" and "a year ago", from the report window. */
+export interface PeriodNames { current: string; previous: string; yearAgo: string; previousShort: string; yearAgoShort: string }
+
+export function periodNames(data: ReportData): PeriodNames {
+  if (data.monthLabel) {
+    const from = new Date(`${data.window.from.slice(0, 10)}T00:00:00Z`);
+    const m = from.getUTCMonth(), y = from.getUTCFullYear();
+    const prevM = (m + 11) % 12;
+    return {
+      current: MONTHS[m],
+      previous: MONTHS[prevM],
+      yearAgo: `${MONTHS[m]} ${y - 1}`,
+      previousShort: MONTHS[prevM].slice(0, 3),
+      yearAgoShort: `${MONTHS[m].slice(0, 3)} ${y - 1}`,
+    };
+  }
+  const days = data.window.days;
+  return {
+    current: `The last ${days} days`,
+    previous: `the ${days} days before`,
+    yearAgo: "the same time last year",
+    previousShort: `prior ${days}d`,
+    yearAgoShort: "last year",
+  };
+}
+
+/** "up 18% from October", "down 4% from October", "about the same as October"; null with no baseline. */
+export function changePhrase(cur: number, prev: number | null | undefined, against: string): string | null {
+  if (prev == null || prev <= 0) return null;
+  const pct = Math.round((cur - prev) / prev * 100);
+  if (Math.abs(pct) < 3) return `about the same as ${against}`;
+  return `${pct > 0 ? "up" : "down"} ${Math.abs(pct)}% from ${against}`;
+}
+
+const fmtN = (n: number) => REPORT_FMT_INT.en(Math.round(n));
+const plural = (n: number, one: string, many: string) => `${fmtN(n)} ${n === 1 ? one : many}`;
+
+/** "generate_lead" → "Generate lead". */
+export function eventLabel(name: string): string {
+  const t = name.replace(/[_-]+/g, " ").trim();
+  return t ? t[0].toUpperCase() + t.slice(1) : name;
+}
+
+/**
+ * The plain-English opening paragraph: results first, one comparison per number, the best
+ * keyword win last. Deterministic, so the operator can read the draft before it is sent and
+ * a scheduled send says exactly what the preview said.
+ */
+export function buildClientSummary(data: ReportData): string {
+  const n = periodNames(data);
+  const sentences: string[] = [];
+  const both = (cur: number, prev?: number | null, yoy?: number | null) =>
+    [changePhrase(cur, prev, n.previous), changePhrase(cur, yoy, n.yearAgo)].filter(Boolean).join(" and ");
+  const subject = `${n.current} brought`;
+
+  if (data.leads && data.leads.current.total > 0) {
+    const l = data.leads;
+    const cmp = both(l.current.total, l.previous?.total, l.yearAgo?.total);
+    sentences.push(`${subject} ${plural(l.current.total, "lead", "leads")} through the website${cmp ? `, ${cmp}` : ""}.`);
+  }
+  const g = data.gbp;
+  if (g && (g.current.calls + g.current.directions + g.current.websiteClicks) > 0) {
+    const bits = [
+      g.current.calls ? plural(g.current.calls, "call", "calls") : "",
+      g.current.directions ? plural(g.current.directions, "request for directions", "requests for directions") : "",
+      g.current.websiteClicks ? plural(g.current.websiteClicks, "visit to the website", "visits to the website") : "",
+    ].filter(Boolean);
+    const list = bits.length > 1 ? `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}` : bits[0];
+    const cmp = changePhrase(g.current.calls, g.previous?.calls, n.previous);
+    sentences.push(`The Google Business Profile produced ${list}${cmp && g.current.calls ? ` (calls ${cmp})` : ""}.`);
+  }
+  const t = data.traffic;
+  if (t && t.current.clicks > 0) {
+    const cmp = both(t.current.clicks, t.previous?.clicks, t.yearAgo?.clicks);
+    sentences.push(`Google search sent ${plural(t.current.clicks, "visitor", "visitors")} to the website${cmp ? `, ${cmp}` : ""}.`);
+  }
+  const win = bestKeywordWin(data);
+  if (win) sentences.push(win);
+  if (!sentences.length) return "";
+  // Anchor the paragraph to the period when it does not open with "<period> brought…".
+  if (!sentences[0].startsWith(subject)) {
+    sentences[0] = `In ${data.monthLabel ? n.current : n.current.toLowerCase()}, ${sentences[0][0].toLowerCase()}${sentences[0].slice(1)}`;
+  }
+  return sentences.join(" ");
+}
+
+/** The single best ranking story of the period, or null. */
+function bestKeywordWin(data: ReportData): string | null {
+  const r = data.positions?.ranking;
+  if (r?.length) {
+    // Only climbs with a known starting point; a keyword first checked this month has no story yet.
+    // Reaching the top 3 beats a bigger jump lower down; then the biggest jump wins.
+    const climbed = r
+      .filter(k => k.startChecked !== false && k.position != null && k.position <= 10 && (k.startPosition == null || k.startPosition > k.position))
+      .map(k => ({ ...k, gain: (k.startPosition ?? 101) - (k.position ?? 0), top3: (k.position ?? 99) <= 3 && (k.startPosition == null || k.startPosition > 3) }))
+      .sort((a, b) => Number(b.top3) - Number(a.top3) || b.gain - a.gain);
+    const best = climbed[0];
+    if (best) {
+      const from = best.startPosition == null ? "from outside the top 100" : `from #${best.startPosition}`;
+      return `“${best.keyword}” moved up to #${best.position} on Google, ${from}.`;
+    }
+  }
+  const q = data.queries?.rows.filter(x => (x.delta ?? 0) > 0).sort((a, b) => (b.delta ?? 0) - (a.delta ?? 0))[0];
+  if (q) return `The biggest gain came from people searching “${q.key}” (${fmtN(q.delta ?? 0)} more visitors).`;
+  return null;
+}
+
+/** Problems for the operator only: never part of what is sent. */
+export function buildInternalNotes(data: ReportData): string[] {
+  const s = buildSummary(data);
+  const steps = buildNextSteps(data);
+  return [...new Set([...(s.priorities ?? []), ...steps])];
+}
+
+function arrowChange(cur: number, prev: number | null | undefined, label: string): string {
+  if (prev == null || prev <= 0) return `<div class="cmp muted">No ${escapeHtml(label)} data</div>`;
+  const pct = Math.round((cur - prev) / prev * 100);
+  const cls = Math.abs(pct) < 3 ? "flat" : pct > 0 ? "up" : "down";
+  const sym = cls === "flat" ? "→" : pct > 0 ? "▲" : "▼";
+  const txt = cls === "flat" ? "same as" : `${Math.abs(pct)}% vs`;
+  return `<div class="cmp ${cls}"><span class="sym">${sym}</span> ${txt} ${escapeHtml(label)}</div>`;
+}
+
+function resultCard(label: string, value: number, prev: number | null | undefined, yoy: number | null | undefined, n: PeriodNames, sub?: string): string {
+  return `<div class="card">
+  <div class="card-l">${escapeHtml(label)}</div>
+  <div class="card-v">${fmtN(value)}</div>
+  ${arrowChange(value, prev, n.previousShort)}
+  ${arrowChange(value, yoy, n.yearAgoShort)}
+  ${sub ? `<div class="card-sub">${escapeHtml(sub)}</div>` : ""}
+</div>`;
+}
+
+function renderClientSummary(data: ReportData, text: string): string {
+  const n = periodNames(data);
+  const cards: string[] = [];
+  const l = data.leads;
+  if (l) {
+    const top = l.byEvent.slice(0, 3).map(e => `${eventLabel(e.name)} ${fmtN(e.count)}`).join(" · ");
+    cards.push(resultCard("Leads from the website", l.current.total, l.previous?.total, l.yearAgo?.total, n, top || undefined));
+  }
+  const g = data.gbp;
+  if (g) {
+    cards.push(resultCard("Calls from Google", g.current.calls, g.previous?.calls, g.yearAgo?.calls, n));
+    cards.push(resultCard("Direction requests", g.current.directions, g.previous?.directions, g.yearAgo?.directions, n));
+  }
+  const t = data.traffic;
+  if (t) cards.push(resultCard("Visitors from Google search", t.current.clicks, t.previous?.clicks, t.yearAgo?.clicks, n));
+  if (g) {
+    cards.push(resultCard("Website clicks from your Google profile", g.current.websiteClicks, g.previous?.websiteClicks, g.yearAgo?.websiteClicks, n,
+      g.current.views ? `Profile seen ${fmtN(g.current.views)} times` : undefined));
+  }
+  const para = text.trim()
+    ? text.trim().split(/\n{2,}/).map(p => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`).join("")
+    : "";
+  return `${para ? `<div class="brief">${para}</div>` : ""}${cards.length ? `<div class="cards">${cards.join("")}</div>` : ""}`;
+}
+
+/** Visitors per day, this period against the same days a year earlier (dashed). */
+export function visitsSvg(cur: { date: string; clicks: number }[], yearAgo: { date: string; clicks: number }[] | undefined, accent: string, width = 680, height = 170): string {
+  if (!cur.length) return "";
+  const pad = { top: 10, right: 6, bottom: 22, left: 6 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const prev = yearAgo ?? [];
+  const max = Math.max(1, ...cur.map(p => p.clicks), ...prev.map(p => p.clicks));
+  const len = Math.max(cur.length, prev.length);
+  const x = (i: number) => pad.left + (len > 1 ? (i / (len - 1)) * innerW : innerW / 2);
+  const y = (v: number) => pad.top + innerH - (v / max) * innerH;
+  const path = (pts: { clicks: number }[]) => pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.clicks).toFixed(1)}`).join("");
+  const area = `${path(cur)}L${x(cur.length - 1).toFixed(1)},${(pad.top + innerH).toFixed(1)}L${x(0).toFixed(1)},${(pad.top + innerH).toFixed(1)}Z`;
+  const labelEvery = Math.max(1, Math.ceil(cur.length / 6));
+  const labels = cur.map((p, i) => i % labelEvery === 0
+    ? `<text x="${x(i).toFixed(1)}" y="${height - 6}" font-size="10" fill="#8a8f98" text-anchor="${i === 0 ? "start" : "middle"}">${escapeHtml(shortDay(p.date))}</text>` : "").join("");
+  const grid = [0.5, 1].map(f => `<line x1="${pad.left}" x2="${width - pad.right}" y1="${y(max * f).toFixed(1)}" y2="${y(max * f).toFixed(1)}" stroke="#eceef1"/>`).join("");
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Visitors from Google per day" xmlns="http://www.w3.org/2000/svg">
+${grid}<path d="${area}" fill="${accent}" fill-opacity="0.10"/>
+${prev.length ? `<path d="${path(prev)}" fill="none" stroke="#a3a8b0" stroke-width="1.5" stroke-dasharray="4 3"/>` : ""}
+<path d="${path(cur)}" fill="none" stroke="${accent}" stroke-width="2.2" stroke-linejoin="round"/>${labels}</svg>`;
+}
+
+function shortDay(iso: string): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  return `${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
+}
+
+function renderVisits(data: ReportData, accent: string): string {
+  const t = data.traffic!;
+  const n = periodNames(data);
+  const cmp = (cur: number, prev?: number | null, yoy?: number | null) =>
+    [changePhrase(cur, prev, n.previous), changePhrase(cur, yoy, n.yearAgo)].filter(Boolean).join(", ");
+  const fact = (value: number, label: string, note: string) =>
+    `<div class="fact"><b>${fmtN(value)}</b> ${escapeHtml(label)}${note ? `<span>${escapeHtml(note)}</span>` : ""}</div>`;
+  const facts = `<div class="facts">${fact(t.current.clicks, "visitors from Google search", cmp(t.current.clicks, t.previous?.clicks, t.yearAgo?.clicks))}${fact(t.current.impressions, "times the site appeared in Google results", cmp(t.current.impressions, t.previous?.impressions, t.yearAgo?.impressions))}</div>`;
+  const yearAgoName = n.yearAgo[0].toUpperCase() + n.yearAgo.slice(1);
+  const legend = `<div class="legend"><span><i style="background:${accent}"></i>${escapeHtml(n.current)}</span>${t.yearAgoSeries?.length ? `<span><i class="dash"></i>${escapeHtml(yearAgoName)}</span>` : ""}</div>`;
+  return `${facts}${visitsSvg(t.series, t.yearAgoSeries, accent)}${legend}`;
+}
+
+function changeCell(delta: number | null, isNew: boolean): string {
+  if (isNew) return `<span class="up">New</span>`;
+  if (delta == null || delta === 0) return `<span class="muted">—</span>`;
+  return delta > 0 ? `<span class="up">▲ ${fmtN(delta)}</span>` : `<span class="down">▼ ${fmtN(Math.abs(delta))}</span>`;
+}
+
+function renderSearches(rows: { key: string; clicks: number; delta: number | null; prevClicks: number | null }[], keyHeader: string, n: PeriodNames, isPath = false): string {
+  const list = rows.filter(r => r.clicks > 0).slice(0, 10);
+  if (!list.length) return "";
+  const body = list.map(r => `<tr><td>${escapeHtml(isPath ? pathOf(r.key) : r.key)}</td><td class="num">${fmtN(r.clicks)}</td><td class="num">${changeCell(r.delta, r.prevClicks === 0)}</td></tr>`).join("");
+  return `<table class="clean"><thead><tr><th>${escapeHtml(keyHeader)}</th><th class="num">Visitors</th><th class="num">vs ${escapeHtml(n.previous)}</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function pathOf(u: string): string {
+  try { const url = new URL(u); return url.pathname === "/" ? "Home page" : decodeURIComponent(url.pathname); } catch { return u; }
+}
+
+function renderRankings(data: ReportData, n: PeriodNames, ctx: Ctx): string {
+  const p = data.positions!;
+  const r = p.ranking;
+  if (!r) return renderPositions(data, ctx); // snapshot from before the ranking list existed
+  const checked = r.filter(k => k.position != null || k.startPosition != null);
+  if (!checked.length) return "";
+  const page1 = r.filter(k => k.position != null && k.position <= 10).length;
+  const page1Start = r.filter(k => k.startChecked !== false && k.startPosition != null && k.startPosition <= 10).length;
+  const top3 = r.filter(k => k.position != null && k.position <= 3).length;
+  const startWord = data.monthLabel ? `the start of ${n.current}` : "the start of the period";
+  const lead = `<div class="facts"><div class="fact"><b>${fmtN(page1)}</b> of ${fmtN(r.length)} tracked keywords on page 1 of Google<span>${page1Start !== page1 ? `${fmtN(page1Start)} at ${escapeHtml(startWord)}` : `same as at ${escapeHtml(startWord)}`}</span></div><div class="fact"><b>${fmtN(top3)}</b> in the top 3</div></div>`;
+  const sorted = [...r].sort((a, b) => (a.position ?? 999) - (b.position ?? 999) || a.keyword.localeCompare(b.keyword)).slice(0, 25);
+  const pos = (v: number | null) => v == null ? `<span class="muted">Not in top 100</span>` : `#${v}`;
+  const startCell = (k: { startPosition: number | null; startChecked?: boolean }) =>
+    k.startChecked === false ? `<span class="muted">Not tracked yet</span>` : pos(k.startPosition);
+  const move = (k: { position: number | null; startPosition: number | null; startChecked?: boolean }) => {
+    if (k.startChecked === false) return k.position != null ? `<span class="muted">New</span>` : `<span class="muted">—</span>`;
+    if (k.position == null && k.startPosition == null) return `<span class="muted">—</span>`;
+    if (k.startPosition == null) return `<span class="up">New</span>`;
+    if (k.position == null) return `<span class="down">Dropped</span>`;
+    const d = k.startPosition - k.position;
+    if (d === 0) return `<span class="muted">—</span>`;
+    return d > 0 ? `<span class="up">▲ ${d}</span>` : `<span class="down">▼ ${Math.abs(d)}</span>`;
+  };
+  const body = sorted.map(k => `<tr><td>${escapeHtml(k.keyword)}${k.location ? ` <span class="muted">· ${escapeHtml(k.location)}</span>` : ""}</td><td class="num">${pos(k.position)}</td><td class="num">${startCell(k)}</td><td class="num">${move(k)}</td></tr>`).join("");
+  return `${lead}<table class="clean"><thead><tr><th>Keyword</th><th class="num">Now</th><th class="num">At ${escapeHtml(data.monthLabel ? `start of ${n.current}` : "start")}</th><th class="num">Change</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 
 function css(accent: string): string {
   return `
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
-body { margin: 0; font: 14px/1.55 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1f2328; background: #fff; }
-.wrap { max-width: 780px; margin: 0 auto; padding: 28px 32px 40px; }
-header.rpt { border-bottom: 3px solid ${accent}; padding-bottom: 18px; margin-bottom: 8px; display: flex; align-items: flex-start; gap: 16px; }
-header.rpt img.logo { max-height: 56px; max-width: 220px; }
-header.rpt h1 { font-size: 22px; margin: 0 0 4px; }
-.meta { color: #6a7079; font-size: 12px; }
-.section { border-top: 1px solid #e6e8eb; padding: 18px 0 22px; }
-.section:first-of-type { border-top: 0; }
-h2 { font-size: 16px; margin: 0 0 12px; color: ${accent}; }
-h3, h4 { font-size: 14px; margin: 14px 0 6px; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
-th { text-align: left; font-weight: 600; color: #6a7079; border-bottom: 1px solid #d8dbe0; padding: 5px 8px 5px 0; }
-td { border-bottom: 1px solid #eef0f3; padding: 5px 8px 5px 0; vertical-align: top; }
-td.num, th.num { text-align: right; }
-.delta-up { color: #1a7f37; font-weight: 600; }
-.delta-down { color: #c62828; font-weight: 600; }
+body { margin: 0; font: 15px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #22262c; background: #f4f5f7; }
+.wrap { max-width: 820px; margin: 24px auto; padding: 40px 48px 36px; background: #fff; border-radius: 14px; box-shadow: 0 1px 3px rgba(20,24,31,0.06); }
+header.rpt { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-bottom: 22px; border-bottom: 1px solid #e7e9ed; }
+header.rpt img.logo { max-height: 52px; max-width: 200px; }
+header.rpt .who { text-align: right; }
+.eyebrow { font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: ${accent}; }
+header.rpt h1 { font-size: 30px; line-height: 1.15; margin: 4px 0 4px; letter-spacing: -0.02em; }
+.meta { color: #6b7280; font-size: 13px; }
+.muted { color: #8b9098; }
+.section { padding: 28px 0 6px; }
+h2 { font-size: 19px; margin: 0 0 14px; letter-spacing: -0.01em; color: #15181d; }
+h3, h4 { font-size: 15px; margin: 16px 0 6px; }
+.brief p { font-size: 17px; line-height: 1.65; margin: 0 0 10px; color: #22262c; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 18px; }
+.card { border: 1px solid #e7e9ed; border-radius: 12px; padding: 14px 16px 12px; background: #fcfcfd; }
+.card-l { font-size: 12.5px; color: #5c626b; font-weight: 600; }
+.card-v { font-size: 34px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.15; margin: 4px 0 6px; color: #15181d; }
+.cmp { font-size: 12.5px; line-height: 1.5; }
+.cmp .sym { font-size: 10px; }
+.cmp.up, .up { color: #17803d; }
+.cmp.down, .down { color: #b4232a; }
+.cmp.flat { color: #6b7280; }
+.cmp.muted { color: #a0a5ad; }
+.card-sub { font-size: 12px; color: #6b7280; margin-top: 6px; border-top: 1px dashed #e7e9ed; padding-top: 6px; }
+.facts { display: flex; flex-wrap: wrap; gap: 10px 36px; margin: 0 0 14px; }
+.fact { font-size: 14.5px; color: #3a3f46; }
+.fact b { font-size: 24px; color: #15181d; letter-spacing: -0.01em; margin-right: 4px; }
+.fact span { display: block; font-size: 12.5px; color: #6b7280; }
+.legend { display: flex; gap: 18px; font-size: 12px; color: #6b7280; margin-top: 4px; }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: 3px; margin-right: 6px; }
+.legend i.dash { background: repeating-linear-gradient(90deg, #a3a8b0 0 4px, transparent 4px 7px); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 6px 0; }
+th { text-align: left; font-weight: 600; font-size: 12px; color: #6b7280; border-bottom: 1px solid #e1e4e8; padding: 6px 10px 6px 0; }
+td { border-bottom: 1px solid #f0f1f3; padding: 8px 10px 8px 0; vertical-align: top; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.delta-up { color: #17803d; font-weight: 600; }
+.delta-down { color: #b4232a; font-weight: 600; }
 .kpis { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
-.kpi { flex: 1 1 130px; border: 1px solid #e6e8eb; border-radius: 8px; padding: 10px 12px; }
+.kpi { flex: 1 1 130px; border: 1px solid #e7e9ed; border-radius: 10px; padding: 10px 12px; }
 .kpi .v { font-size: 20px; font-weight: 700; }
-.kpi .l { font-size: 11px; color: #6a7079; text-transform: uppercase; letter-spacing: 0.03em; }
-.nodata { display: inline-block; border: 1px dashed #c8ccd4; border-radius: 6px; color: #6a7079; font-size: 12px; padding: 4px 10px; }
+.kpi .l { font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.03em; }
+.nodata { display: inline-block; border: 1px dashed #c8ccd4; border-radius: 6px; color: #6b7280; font-size: 12px; padding: 4px 10px; }
 .pill { display: inline-block; border-radius: 10px; font-size: 11px; font-weight: 600; padding: 2px 9px; vertical-align: 1px; }
 .pill.critical { background: #fdecea; color: #b71c1c; }
 .pill.warning { background: #fff4e0; color: #8d5b00; }
@@ -278,15 +550,20 @@ td.num, th.num { text-align: right; }
 .summary-lines p { margin: 4px 0; font-size: 14.5px; }
 ul.steps { margin: 6px 0; padding-left: 20px; }
 ul.steps li { margin: 4px 0; }
-blockquote.review { border-left: 3px solid ${accent}; margin: 8px 0; padding: 2px 0 2px 12px; color: #3c4046; }
-.stars { color: ${accent}; letter-spacing: 1px; }
-footer.rpt { border-top: 1px solid #e6e8eb; margin-top: 26px; padding-top: 14px; color: #6a7079; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.notes ul { padding-left: 20px; } .notes li { margin: 4px 0; }
+blockquote.review { border-left: 3px solid ${accent}; margin: 10px 0; padding: 2px 0 2px 12px; color: #3c4046; }
+.stars { color: #e5a00d; letter-spacing: 1px; }
+.internal { border: 1px solid #f0c36d; background: #fff8e6; border-radius: 12px; padding: 14px 18px; margin: 18px 0 0; font-size: 14px; }
+.internal .tag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #8d5b00; }
+.internal ul { margin: 6px 0 0; padding-left: 18px; }
+footer.rpt { border-top: 1px solid #e7e9ed; margin-top: 30px; padding-top: 14px; color: #6b7280; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 a { color: ${accent}; }
-@page { size: A4; margin: 14mm 12mm; }
+@page { size: A4; margin: 12mm 10mm; }
 @media print {
-  .section { break-before: page; page-break-before: always; }
-  .section.first { break-before: auto; page-break-before: auto; }
-  header.rpt { display: block; }
+  body { background: #fff; }
+  .wrap { box-shadow: none; margin: 0; padding: 0; max-width: none; border-radius: 0; }
+  .section { break-inside: avoid-page; }
+  table, .cards { break-inside: avoid; }
 }
 `.trim();
 }
@@ -311,23 +588,6 @@ function noData(L: ReportTpl, text?: string): string {
   return `<span class="nodata">${escapeHtml(text ?? L.noData)}</span>`;
 }
 
-function renderTraffic(data: ReportData, accent: string, { L, fi }: Ctx): string {
-  const t = data.traffic!;
-  const prev = t.previous;
-  // Every KPI carries its "vs prev" line even when there is no baseline — an explicit
-  // em dash reads as "nothing to compare against", which is not the same as "+0%".
-  const posDelta = t.current.position != null && prev?.position != null
-    ? `${t.current.position <= prev.position ? "+" : "−"}${Math.abs(t.current.position - prev.position).toFixed(1)}`
-    : "—";
-  const kpis = [
-    kpi(L.clicks, fi(t.current.clicks), L.vsPrev(fmtDeltaPct(t.current.clicks, prev?.clicks ?? null))),
-    kpi(L.impressions, fi(t.current.impressions), L.vsPrev(fmtDeltaPct(t.current.impressions, prev?.impressions ?? null))),
-    kpi(L.ctr, fmtPct(t.current.ctr), L.vsPrev(fmtDeltaPct(t.current.ctr, prev?.ctr ?? null))),
-    kpi(L.avgPosition, t.current.position == null ? "—" : t.current.position.toFixed(1), L.vsPrev(posDelta)),
-  ].join("");
-  const chart = clicksSvg(t.series, accent, 640, 140, L, fi);
-  return `<div class="kpis">${kpis}</div>${chart}`;
-}
 
 /** The Search Console dates a GSC section covers, when they differ from the header's period:
  *  GSC data lags ~2 days, so these sections end earlier — exactly like the dashboard (issue #27). */
@@ -337,10 +597,6 @@ export function searchDates(data: ReportData, L: ReportTpl = REPORT_L.en): strin
   return `<p class="meta">${escapeHtml(L.gscDates(fmtDate(searchFrom), fmtDate(searchTo)))}</p>`;
 }
 
-function renderRows(rows: { key: string; clicks: number; impressions: number; delta: number | null }[], keyHeader: string, { L, fi }: Ctx): string {
-  const body = rows.map(r => `<tr><td>${escapeHtml(r.key)}</td><td class="num">${fi(r.clicks)}</td><td class="num">${fi(r.impressions)}</td><td class="num">${deltaSpan(r.delta, fi)}</td></tr>`).join("");
-  return `<table><thead><tr><th>${escapeHtml(keyHeader)}</th><th class="num">${escapeHtml(L.clicks)}</th><th class="num">${escapeHtml(L.impressions)}</th><th class="num">${escapeHtml(L.change)}</th></tr></thead><tbody>${body}</tbody></table>`;
-}
 
 function renderPositions(data: ReportData, ctx: Ctx): string {
   const { L, fi } = ctx;
@@ -451,6 +707,10 @@ function renderReviews(data: ReportData, { L, fi }: Ctx): string {
 // ─── the document ─────────────────────────────────────────────────────────────
 
 export interface RenderInput {
+  /** The opening paragraph as the operator edited it; empty or absent = the automatic draft. */
+  summaryText?: string;
+  /** Preview only: show the operator-only notes (problems, SEO to-dos). Never set for a sent report. */
+  internal?: boolean;
   title: string;
   sections: ReportSectionId[];
   data: ReportData;
@@ -469,52 +729,69 @@ export function renderReportHTML(input: RenderInput): string {
   const L = REPORT_L[lang];
   const fi = REPORT_FMT_INT[lang];
 
-  const summary = buildSummary(d, L, fi);
-  const steps = buildNextSteps(d, L, fi);
   const notes = (input.notes ?? "").trim();
   const ctx: Ctx = { L, fi };
 
+  const names = periodNames(d);
+  const periodLine = d.monthLabel
+    ? `${d.monthLabel}`
+    : `${fmtDate(d.window.searchFrom ?? d.window.from)} – ${fmtDate(d.window.searchTo ?? d.window.to)}`;
   const header = `
 <header class="rpt">
-  ${b.logoDataUrl ? `<img class="logo" src="${b.logoDataUrl.startsWith("data:") ? b.logoDataUrl : ""}" alt="${escapeHtml(b.companyName || L.logoAlt)}"/>` : ""}
   <div>
-    <h1>${escapeHtml(input.title)}</h1>
-    <div class="meta">${escapeHtml(d.siteDomain)} · ${fmtDate(d.window.from)} — ${fmtDate(d.window.to)} ${escapeHtml(L.daysPeriod(d.window.days))}</div>
-    ${b.companyName ? `<div class="meta">${escapeHtml(b.companyName)}${b.website ? ` · <a href="${escapeHtml(b.website)}">${escapeHtml(b.website.replace(/^https?:\/\//, ""))}</a>` : ""}</div>` : ""}
+    <div class="eyebrow">${escapeHtml(input.title)}</div>
+    <h1>${escapeHtml(periodLine)}</h1>
+    <div class="meta">${escapeHtml(d.siteDomain)}</div>
+  </div>
+  <div class="who">
+    ${b.logoDataUrl && b.logoDataUrl.startsWith("data:") ? `<img class="logo" src="${b.logoDataUrl}" alt="${escapeHtml(b.companyName || L.logoAlt)}"/>` : ""}
+    ${b.companyName ? `<div class="meta">${escapeHtml(b.companyName)}${b.website ? `<br><a href="${escapeHtml(b.website)}">${escapeHtml(b.website.replace(/^https?:\/\//, ""))}</a>` : ""}</div>` : ""}
   </div>
 </header>`;
 
+  const internalNotes = input.internal ? buildInternalNotes(d) : [];
+  const internalBlock = input.internal
+    ? `<div class="internal"><div class="tag">Only you see this · not sent to the client</div>${internalNotes.length
+      ? `<ul>${internalNotes.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`
+      : `<div>No problems found in the data for this period.</div>`}</div>`
+    : "";
+
+  const clientTitles: Partial<Record<ReportSectionId, string>> = {
+    summary: d.monthLabel ? `${names.current} at a glance` : "At a glance",
+    traffic: "Visitors from Google search",
+    queries: "What people searched to find you",
+    pages: "Pages people landed on",
+    positions: "Keyword rankings",
+    work_done: d.monthLabel ? `What we did in ${names.current}` : "What we did",
+    reviews: "New reviews",
+  };
+
   const bodies: string[] = [];
-  let first = true;
   for (const id of input.sections) {
     let body: string;
     switch (id) {
       case "summary": {
-        const lines = [
-          summary.direction ? `<p>${escapeHtml(summary.direction)}</p>` : "",
-          summary.win ? `<p>${escapeHtml(summary.win)}</p>` : "",
-          summary.priority ? `<p><strong>${escapeHtml(L.priorityLabel)}</strong> ${escapeHtml(summary.priority)}</p>` : "",
-        ].filter(Boolean).join("");
-        body = `<div class="summary-lines">${lines || noData(L)}</div>`;
+        const text = (input.summaryText ?? "").trim() || buildClientSummary(d);
+        body = renderClientSummary(d, text);
         break;
       }
-      case "traffic": body = d.traffic ? renderTraffic(d, accent, ctx) + searchDates(d, L) : noData(L); break;
-      case "queries": body = d.queries ? renderRows(d.queries.rows, L.query, ctx) + searchDates(d, L) : noData(L); break;
-      case "pages": body = d.pages ? renderRows(d.pages.rows, L.page, ctx) + searchDates(d, L) : noData(L); break;
-      case "positions": body = d.positions ? renderPositions(d, ctx) : noData(L); break;
-      case "local_positions": body = d.local ? renderLocal(d, ctx) : noData(L); break;
-      case "indexing": body = d.indexing ? renderIndexing(d, ctx) : noData(L); break;
-      case "audit": body = d.audit ? renderAudit(d, ctx) : noData(L); break;
-      case "uptime": body = d.uptime ? renderUptime(d, ctx) : noData(L); break;
-      case "backlinks": body = d.backlinks ? renderBacklinks(d, ctx) : noData(L); break;
-      case "reviews": body = d.reviews ? renderReviews(d, ctx) : noData(L); break;
-      case "work_done": body = notes ? markdownToHtml(notes) : noData(L, L.noNotes); break;
-      case "next_steps": body = steps.length ? `<ul class="steps">${steps.map(s => `<li>${escapeHtml(s)}</li>`).join("")}</ul>` : noData(L); break;
+      case "traffic": body = d.traffic ? renderVisits(d, accent) : ""; break;
+      case "queries": body = d.queries ? renderSearches(d.queries.rows, "Search", names) : ""; break;
+      case "pages": body = d.pages ? renderSearches(d.pages.rows, "Page", names, true) : ""; break;
+      case "positions": body = d.positions ? renderRankings(d, names, ctx) : ""; break;
+      case "local_positions": body = d.local ? renderLocal(d, ctx) : ""; break;
+      case "indexing": body = d.indexing ? renderIndexing(d, ctx) : ""; break;
+      case "audit": body = d.audit ? renderAudit(d, ctx) : ""; break;
+      case "uptime": body = d.uptime ? renderUptime(d, ctx) : ""; break;
+      case "backlinks": body = d.backlinks ? renderBacklinks(d, ctx) : ""; break;
+      case "reviews": body = d.reviews ? renderReviews(d, ctx) : ""; break;
+      case "work_done": body = notes ? `<div class="notes">${markdownToHtml(notes)}</div>` : ""; break;
+      // SEO to-dos derived from problems: operator-only, shown in the internal box instead.
+      case "next_steps": body = ""; break;
       default: body = "";
     }
-    if (!body) continue;
-    bodies.push(`<section class="section${first ? " first" : ""}"><h2>${escapeHtml(L.sectionTitles[id])}</h2>${body}</section>`);
-    first = false;
+    if (!body) continue; // a section with nothing to say is left out, not shown as "no data"
+    bodies.push(`<section class="section"><h2>${escapeHtml(clientTitles[id] ?? L.sectionTitles[id])}</h2>${body}</section>`);
   }
 
   const poweredBy = b.showPoweredBy
@@ -537,6 +814,7 @@ export function renderReportHTML(input: RenderInput): string {
 <body>
 <div class="wrap">
 ${header}
+${internalBlock}
 ${bodies.join("\n")}
 ${footer}
 </div>

@@ -25,6 +25,9 @@ import { latestBacklinkProvider } from "@/lib/seo/siteBacklinkStore";
 import { providerDrLabel } from "@/lib/seo/backlinkProvider";
 import { DAY_MS, gscRowsToTop, mergeTopRows, reportWindow, type MetricRow, type ReportWindow, type TopRow } from "./window";
 export { reportWindow, type MetricRow, type ReportWindow };
+import { google } from "googleapis";
+import { makeOAuth2, type GoogleAccount } from "@/lib/ga4";
+import { fetchPerformanceTotals } from "@/lib/local/gbp";
 
  
 const db = dbAny;
@@ -38,6 +41,9 @@ export interface TrafficData {
   current: TrafficTotals;
   previous: TrafficTotals | null;
   series: TrafficPoint[];
+  /** Same dates a year earlier; null when the history does not reach back that far. */
+  yearAgo?: TrafficTotals | null;
+  yearAgoSeries?: TrafficPoint[];
 }
 
 /** Totals over the date-only web rollup (url='' query='' searchType='web' — the only row
@@ -70,14 +76,17 @@ export async function collectTraffic(siteId: string, w: ReportWindow): Promise<T
   // Search window, not calendar window: the dashboard's KPIs end two days back (GSC lag), and
   // the report must quote the same numbers for "the same 7 days" (issue #27).
   const s = w.search;
-  const [current, previous, seriesRows] = await Promise.all([
+  const seriesOf = (from: Date, to: Date) => db.dailyMetric.findMany({
+    where: { siteId, url: "", query: "", searchType: "web", date: { gte: from, lt: to } },
+    select: { date: true, clicks: true, impressions: true },
+    orderBy: { date: "asc" },
+  }) as Promise<{ date: Date; clicks: number; impressions: number }[]>;
+  const [current, previous, seriesRows, yearAgo, yearAgoRows] = await Promise.all([
     trafficTotals(siteId, s.from, s.to),
     trafficTotals(siteId, s.prevFrom, s.prevTo),
-    db.dailyMetric.findMany({
-      where: { siteId, url: "", query: "", searchType: "web", date: { gte: s.from, lt: s.to } },
-      select: { date: true, clicks: true, impressions: true },
-      orderBy: { date: "asc" },
-    }) as { date: Date; clicks: number; impressions: number }[],
+    seriesOf(s.from, s.to),
+    trafficTotals(siteId, s.yoyFrom, s.yoyTo),
+    seriesOf(s.yoyFrom, s.yoyTo),
   ]);
   if (current.clicks === 0 && current.impressions === 0 && !seriesRows.length) return undefined;
   const series: TrafficPoint[] = seriesRows.map(r => ({
@@ -85,7 +94,144 @@ export async function collectTraffic(siteId: string, w: ReportWindow): Promise<T
     clicks: Number(r.clicks) || 0,
     impressions: Number(r.impressions) || 0,
   }));
-  return { current, previous: previous.clicks === 0 && previous.impressions === 0 ? null : previous, series };
+  const yearAgoSeries: TrafficPoint[] = yearAgoRows.map(r => ({
+    date: new Date(r.date).toISOString().slice(0, 10),
+    clicks: Number(r.clicks) || 0,
+    impressions: Number(r.impressions) || 0,
+  }));
+  return {
+    current,
+    previous: previous.clicks === 0 && previous.impressions === 0 ? null : previous,
+    series,
+    yearAgo: yearAgoRows.length ? yearAgo : null,
+    yearAgoSeries,
+  };
+}
+
+// ─── Business Profile actions (calls, directions, website clicks) ────────────
+
+export interface GbpActions { calls: number; directions: number; websiteClicks: number; views: number }
+export interface GbpData { current: GbpActions; previous: GbpActions | null; yearAgo: GbpActions | null }
+
+function gbpActionsOf(t: Record<string, number>): GbpActions {
+  return {
+    calls: t.CALL_CLICKS ?? 0,
+    directions: t.BUSINESS_DIRECTION_REQUESTS ?? 0,
+    websiteClicks: t.WEBSITE_CLICKS ?? 0,
+    views: (t.BUSINESS_IMPRESSIONS_DESKTOP_MAPS ?? 0) + (t.BUSINESS_IMPRESSIONS_DESKTOP_SEARCH ?? 0)
+      + (t.BUSINESS_IMPRESSIONS_MOBILE_MAPS ?? 0) + (t.BUSINESS_IMPRESSIONS_MOBILE_SEARCH ?? 0),
+  };
+}
+
+/** Undefined when the site has no linked Business Profile or the API refuses the call. */
+export async function collectGbp(userId: string, siteId: string, w: ReportWindow): Promise<GbpData | undefined> {
+  const profile: { gbpLocation: string | null } | null = await db.localProfile.findFirst({
+    where: { siteId }, select: { gbpLocation: true },
+  }).catch(() => null);
+  const loc = profile?.gbpLocation;
+  if (!loc) return undefined;
+  const s = w.search;
+  const ymdOf = (d: Date) => d.toISOString().slice(0, 10);
+  const dayBefore = (d: Date) => ymdOf(new Date(d.getTime() - DAY_MS));
+  const [cur, prev, yoy] = await Promise.all([
+    fetchPerformanceTotals(userId, loc, s.startStr, s.endStr),
+    fetchPerformanceTotals(userId, loc, s.prevStartStr, s.prevEndStr),
+    fetchPerformanceTotals(userId, loc, ymdOf(s.yoyFrom), dayBefore(s.yoyTo)),
+  ]);
+  if (!cur.ok || !cur.data) {
+    console.warn("[reports] Business Profile performance unavailable:", cur.error, cur.message ?? "");
+    return undefined;
+  }
+  const current = gbpActionsOf(cur.data);
+  const orNull = (r: typeof prev) => {
+    if (!r.ok || !r.data) return null;
+    const a = gbpActionsOf(r.data);
+    return a.calls + a.directions + a.websiteClicks + a.views > 0 ? a : null;
+  };
+  return { current, previous: orNull(prev), yearAgo: orNull(yoy) };
+}
+
+// ─── GA4 leads (key events) ───────────────────────────────────────────────────
+
+export interface LeadCounts { total: number; fromGoogleSearch: number }
+export interface LeadsData {
+  current: LeadCounts;
+  previous: LeadCounts | null;
+  yearAgo: LeadCounts | null;
+  /** Key events by name in the current period, most first ("generate_lead", "phone_click"…). */
+  byEvent: { name: string; count: number }[];
+}
+
+/** Undefined when the site has no linked GA4 property or no account can read it. */
+export async function collectLeads(userId: string, siteId: string, w: ReportWindow): Promise<LeadsData | undefined> {
+  const site: { ga4PropertyId: string | null } | null = await db.site.findFirst({
+    where: { id: siteId }, select: { ga4PropertyId: true },
+  });
+  if (!site?.ga4PropertyId) return undefined;
+  const accounts = (await db.account.findMany({
+    where: { userId, provider: "google" },
+    select: { id: true, access_token: true, refresh_token: true, expires_at: true },
+  })) as GoogleAccount[];
+  const s = w.search;
+  const ymdOf = (d: Date) => d.toISOString().slice(0, 10);
+  const ranges = [
+    { startDate: s.startStr, endDate: s.endStr, name: "cur" },
+    { startDate: s.prevStartStr, endDate: s.prevEndStr, name: "prev" },
+    { startDate: ymdOf(s.yoyFrom), endDate: ymdOf(new Date(s.yoyTo.getTime() - DAY_MS)), name: "yoy" },
+  ];
+  for (const account of accounts) {
+    try {
+      const data = google.analyticsdata({ version: "v1beta", auth: makeOAuth2(account) });
+      const property = `properties/${site.ga4PropertyId}`;
+      const [byChannel, byEvent] = await Promise.all([
+        data.properties.runReport({
+          property,
+          requestBody: {
+            dateRanges: ranges,
+            dimensions: [{ name: "sessionDefaultChannelGroup" }],
+            metrics: [{ name: "keyEvents" }],
+            limit: "100",
+          },
+        }),
+        data.properties.runReport({
+          property,
+          requestBody: {
+            dateRanges: [ranges[0]],
+            dimensions: [{ name: "eventName" }],
+            metrics: [{ name: "keyEvents" }],
+            orderBys: [{ metric: { metricName: "keyEvents" }, desc: true }],
+            limit: "10",
+          },
+        }),
+      ]);
+      const counts: Record<string, LeadCounts> = {
+        cur: { total: 0, fromGoogleSearch: 0 }, prev: { total: 0, fromGoogleSearch: 0 }, yoy: { total: 0, fromGoogleSearch: 0 },
+      };
+      for (const row of byChannel.data.rows ?? []) {
+        const channel = row.dimensionValues?.[0]?.value ?? "";
+        // With several date ranges GA4 appends the range name as the last dimension.
+        const range = row.dimensionValues?.[row.dimensionValues.length - 1]?.value ?? "cur";
+        const n = Number(row.metricValues?.[0]?.value) || 0;
+        const c = counts[range];
+        if (!c) continue;
+        c.total += n;
+        if (channel === "Organic Search") c.fromGoogleSearch += n;
+      }
+      const events = (byEvent.data.rows ?? [])
+        .map(r => ({ name: r.dimensionValues?.[0]?.value ?? "", count: Number(r.metricValues?.[0]?.value) || 0 }))
+        .filter(e => e.name && e.count > 0);
+      if (counts.cur.total === 0 && !events.length) return undefined; // no key events set up
+      return {
+        current: counts.cur,
+        previous: counts.prev.total > 0 ? counts.prev : null,
+        yearAgo: counts.yoy.total > 0 ? counts.yoy : null,
+        byEvent: events,
+      };
+    } catch (e) {
+      console.warn("[reports] GA4 key events unavailable for one account:", (e as Error)?.message ?? e);
+    }
+  }
+  return undefined;
 }
 
 // ─── queries / pages ──────────────────────────────────────────────────────────
@@ -201,15 +347,21 @@ export interface PositionsData {
   top10: number;
   improved: KeywordMove[];
   declined: KeywordMove[];
+  /**
+   * Every tracked keyword with where it ranks now and where it ranked when the period began
+   * (the last successful check before the period, else the first one inside it). Optional:
+   * snapshots made before this field existed do not carry it.
+   */
+  ranking?: { keyword: string; location: string; position: number | null; startPosition: number | null; startChecked?: boolean }[];
 }
 
-export async function collectPositions(siteId: string, limit = 8): Promise<PositionsData | undefined> {
+export async function collectPositions(siteId: string, limit = 8, w?: ReportWindow): Promise<PositionsData | undefined> {
   const rows: {
-    keyword: string; location: string; lastPosition: number | null; prevPosition: number | null; lastCheckedAt: Date | null;
+    id: string; keyword: string; location: string; lastPosition: number | null; prevPosition: number | null; lastCheckedAt: Date | null;
     lastSuccessfulCheckAt: Date | null;
   }[] = await db.trackedKeyword.findMany({
     where: { siteId },
-    select: { keyword: true, location: true, lastPosition: true, prevPosition: true, lastCheckedAt: true, lastSuccessfulCheckAt: true },
+    select: { id: true, keyword: true, location: true, lastPosition: true, prevPosition: true, lastCheckedAt: true, lastSuccessfulCheckAt: true },
   });
   if (!rows.length) return undefined;
   const moves: KeywordMove[] = rows.map(r => ({
@@ -231,12 +383,39 @@ export async function collectPositions(siteId: string, limit = 8): Promise<Posit
     .filter(m => (m.change ?? 0) < 0)
     .sort((a, b) => (a.change ?? 0) - (b.change ?? 0) || (b.position ?? 0) - (a.position ?? 0))
     .slice(0, limit);
+  let ranking: PositionsData["ranking"];
+  if (w) {
+    // Where each keyword stood when the period began. Checks that errored say nothing about
+    // the position, so they are skipped; a null position on a good check means "not found".
+    const checks: { keywordId: string; checkedAt: Date; position: number | null }[] = await db.rankCheck.findMany({
+      where: { keywordId: { in: rows.map(r => r.id) }, error: null, checkedAt: { gte: new Date(w.from.getTime() - 90 * DAY_MS), lt: w.to } },
+      select: { keywordId: true, checkedAt: true, position: true },
+      orderBy: { checkedAt: "asc" },
+    }).catch(() => []);
+    const lastBefore = new Map<string, number | null>();
+    const firstInside = new Map<string, number | null>();
+    for (const c of checks) {
+      if (new Date(c.checkedAt) < w.from) lastBefore.set(c.keywordId, c.position);
+      else if (!firstInside.has(c.keywordId)) firstInside.set(c.keywordId, c.position);
+    }
+    const startOf = (id: string) =>
+      lastBefore.has(id) ? lastBefore.get(id) ?? null : firstInside.get(id) ?? null;
+    ranking = rows.map(r => ({
+      keyword: r.keyword,
+      location: r.location ?? "",
+      position: r.lastPosition ?? null,
+      startPosition: startOf(r.id),
+      // false = no good check before or inside the period: "no earlier data", not "not ranking".
+      startChecked: lastBefore.has(r.id) || firstInside.has(r.id),
+    }));
+  }
   return {
     checked: rows.some(r => r.lastCheckedAt) ? checked : null,
     top3: ranked.filter(m => (m.position ?? 99) <= 3).length,
     top10: ranked.filter(m => (m.position ?? 99) <= 10).length,
     improved,
     declined,
+    ...(ranking ? { ranking } : {}),
   };
 }
 
@@ -436,7 +615,11 @@ export interface ReportData {
   // pages sections cover — two days behind the calendar window, like the dashboard. Optional:
   // snapshots frozen before issue #27 do not carry them.
   window: { from: string; to: string; days: number; prevFrom: string; prevTo: string; searchFrom?: string; searchTo?: string };
+  /** "November 2026" when the report covers one calendar month. */
+  monthLabel?: string | null;
   traffic?: TrafficData;
+  gbp?: GbpData;
+  leads?: LeadsData;
   queries?: RowsData;
   pages?: RowsData;
   positions?: PositionsData;
@@ -465,15 +648,22 @@ export async function collectReportData(
       prevFrom: w.prevFrom.toISOString().slice(0, 10), prevTo: w.prevTo.toISOString().slice(0, 10),
       searchFrom: w.search.startStr, searchTo: w.search.endStr,
     },
+    monthLabel: w.monthLabel,
   };
   // Independent collectors; one failing section must not take the report down.
   const jobs: Promise<void>[] = [];
   const run = (p: Promise<unknown>, set: (v: unknown) => void) =>
     jobs.push(p.then(set).catch(e => console.warn("[reports] section collector failed:", e)));
-  if (has("traffic")) run(collectTraffic(siteId, w), v => { data.traffic = v as TrafficData; });
+  // The summary leads with results, so it needs traffic, Business Profile actions and leads
+  // even when those sections are not shown on their own.
+  if (has("traffic") || has("summary")) run(collectTraffic(siteId, w), v => { data.traffic = v as TrafficData; });
+  if (has("summary")) {
+    run(collectGbp(userId, siteId, w), v => { data.gbp = v as GbpData | undefined; });
+    run(collectLeads(userId, siteId, w), v => { data.leads = v as LeadsData | undefined; });
+  }
   if (has("queries")) run(collectQueries(userId, siteId, w), v => { data.queries = v as RowsData; });
   if (has("pages")) run(collectPages(userId, siteId, w), v => { data.pages = v as RowsData; });
-  if (has("positions")) run(collectPositions(siteId), v => { data.positions = v as PositionsData; });
+  if (has("positions")) run(collectPositions(siteId, 8, w), v => { data.positions = v as PositionsData; });
   if (has("local_positions")) run(collectLocal(siteId), v => { data.local = v as LocalData; });
   if (has("indexing")) run(collectIndexing(siteId, w), v => { data.indexing = v as IndexingData; });
   if (has("audit")) run(collectAudit(siteId), v => { data.audit = v as AuditData; });

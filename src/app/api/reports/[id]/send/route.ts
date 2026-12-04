@@ -12,7 +12,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const { id } = await context.params;
   const body = await req.json().catch(() => ({}));
   try {
-    const res = await createAndSendRun(userId, id, { send: true, lang: typeof body.lang === "string" ? body.lang : undefined });
+    const res = await createAndSendRun(userId, id, {
+      send: true,
+      lang: typeof body.lang === "string" ? body.lang : undefined,
+      summary: typeof body.summary === "string" ? body.summary : undefined,
+    });
     if ("error" in res) return NextResponse.json({ error: res.error }, { status: res.error === "not_found" ? 404 : 400 });
     return NextResponse.json(res);
   } catch (e) {

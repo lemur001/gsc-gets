@@ -25,6 +25,11 @@ export interface SearchWindow {
   endStr: string;
   prevStartStr: string;
   prevEndStr: string;
+  /** The same dates one year earlier — so a seasonal business is compared with itself. */
+  yoyFrom: Date;
+  yoyTo: Date;
+  yoyStartStr: string;
+  yoyEndStr: string;
 }
 
 export interface ReportWindow {
@@ -34,6 +39,20 @@ export interface ReportWindow {
   prevTo: Date;
   days: number;
   search: SearchWindow;
+  /** "November 2026" for a calendar-month report, null for a rolling window. */
+  monthLabel: string | null;
+}
+
+/** periodDays value that means "the last full calendar month" instead of a rolling window. */
+export const PERIOD_LAST_MONTH = 31;
+
+const yearBack = (d: Date): Date =>
+  new Date(Date.UTC(d.getUTCFullYear() - 1, d.getUTCMonth(), d.getUTCDate()));
+
+function withYoy(w: Omit<SearchWindow, "yoyFrom" | "yoyTo" | "yoyStartStr" | "yoyEndStr">): SearchWindow {
+  const yoyFrom = yearBack(w.from);
+  const yoyTo = yearBack(w.to);
+  return { ...w, yoyFrom, yoyTo, yoyStartStr: ymd(yoyFrom), yoyEndStr: ymd(new Date(yoyTo.getTime() - DAY_MS)) };
 }
 
 export const ymd = (d: Date): string => d.toISOString().slice(0, 10);
@@ -48,21 +67,39 @@ export function searchWindow(days: number, now = new Date()): SearchWindow {
   const from = new Date(to.getTime() - n * DAY_MS);
   const prevTo = new Date(from);
   const prevFrom = new Date(prevTo.getTime() - n * DAY_MS);
-  return {
+  return withYoy({
     from, to, prevFrom, prevTo,
     startStr: ymd(from),
     endStr: ymd(lastDay),
     prevStartStr: ymd(prevFrom),
     prevEndStr: ymd(new Date(prevTo.getTime() - DAY_MS)),
-  };
+  });
+}
+
+/** The last full calendar month before `now`, compared with the month before it. */
+export function monthWindow(now = new Date()): ReportWindow {
+  const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const prevFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 1));
+  const days = Math.round((to.getTime() - from.getTime()) / DAY_MS);
+  const search = withYoy({
+    from, to, prevFrom, prevTo: from,
+    startStr: ymd(from),
+    endStr: ymd(new Date(to.getTime() - DAY_MS)),
+    prevStartStr: ymd(prevFrom),
+    prevEndStr: ymd(new Date(from.getTime() - DAY_MS)),
+  });
+  const monthLabel = from.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  return { from, to, prevFrom, prevTo: from, days, search, monthLabel };
 }
 
 export function reportWindow(days: number, now = new Date()): ReportWindow {
+  if (days === PERIOD_LAST_MONTH) return monthWindow(now);
   const to = new Date(now);
   const from = new Date(to.getTime() - days * DAY_MS);
   const prevTo = new Date(from);
   const prevFrom = new Date(prevTo.getTime() - days * DAY_MS);
-  return { from, to, prevFrom, prevTo, days, search: searchWindow(days, now) };
+  return { from, to, prevFrom, prevTo, days, search: searchWindow(days, now), monthLabel: null };
 }
 
 // ─── top rows ─────────────────────────────────────────────────────────────────

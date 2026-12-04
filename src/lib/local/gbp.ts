@@ -372,3 +372,45 @@ export async function addPhoto(userId: string, gbpAccount: string, gbpLocation: 
     sourceUrl,
   });
 }
+
+// ─── performance (Business Profile Performance API) ─────────────────────────────
+
+/** The daily actions a client cares about, plus how often the profile was seen. */
+export const GBP_PERFORMANCE_METRICS = [
+  "CALL_CLICKS",
+  "BUSINESS_DIRECTION_REQUESTS",
+  "WEBSITE_CLICKS",
+  "BUSINESS_IMPRESSIONS_DESKTOP_MAPS",
+  "BUSINESS_IMPRESSIONS_DESKTOP_SEARCH",
+  "BUSINESS_IMPRESSIONS_MOBILE_MAPS",
+  "BUSINESS_IMPRESSIONS_MOBILE_SEARCH",
+] as const;
+export type GbpPerformanceMetric = typeof GBP_PERFORMANCE_METRICS[number];
+
+/**
+ * Totals of each metric between two dates (inclusive, "YYYY-MM-DD"). Days Google leaves out
+ * count as zero, which is how the API reports a day with no activity.
+ */
+export async function fetchPerformanceTotals(
+  userId: string, gbpLocation: string, start: string, end: string,
+): Promise<GbpCallResult<Record<GbpPerformanceMetric, number>>> {
+  const loc = gbpLocation.startsWith("locations/") ? gbpLocation : `locations/${gbpLocation}`;
+  const [sy, sm, sd] = start.split("-").map(Number);
+  const [ey, em, ed] = end.split("-").map(Number);
+  const q = new URLSearchParams();
+  for (const m of GBP_PERFORMANCE_METRICS) q.append("dailyMetrics", m);
+  q.set("dailyRange.startDate.year", String(sy)); q.set("dailyRange.startDate.month", String(sm)); q.set("dailyRange.startDate.day", String(sd));
+  q.set("dailyRange.endDate.year", String(ey)); q.set("dailyRange.endDate.month", String(em)); q.set("dailyRange.endDate.day", String(ed));
+  type Resp = { multiDailyMetricTimeSeries?: { dailyMetricTimeSeries?: { dailyMetric?: string; timeSeries?: { datedValues?: { value?: string }[] } }[] }[] };
+  const res = await gbpGet<Resp>(userId, `https://businessprofileperformance.googleapis.com/v1/${loc}:fetchMultiDailyMetricsTimeSeries?${q.toString()}`);
+  if (!res.ok) return res as unknown as GbpCallResult<Record<GbpPerformanceMetric, number>>;
+  const totals = Object.fromEntries(GBP_PERFORMANCE_METRICS.map(m => [m, 0])) as Record<GbpPerformanceMetric, number>;
+  for (const group of res.data?.multiDailyMetricTimeSeries ?? []) {
+    for (const series of group.dailyMetricTimeSeries ?? []) {
+      const m = series.dailyMetric as GbpPerformanceMetric;
+      if (!(m in totals)) continue;
+      for (const v of series.timeSeries?.datedValues ?? []) totals[m] += Number(v.value) || 0;
+    }
+  }
+  return { ok: true, status: res.status, data: totals };
+}

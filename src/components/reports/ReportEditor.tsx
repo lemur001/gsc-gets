@@ -33,7 +33,7 @@ const emptyDraft = (sites: { id: string; domain: string }[], uiLang: string): Ed
   title: "",
   template: "executive",
   sections: [...TPL.executive],
-  periodDays: 30,
+  periodDays: 31,
   schedule: "off",
   sendDay: 1,
   recipients: "",
@@ -125,9 +125,10 @@ export default function ReportEditor({
           <div>
             <label style={label}>{t("repPeriod")}</label>
             <select style={input} value={draft.periodDays} onChange={e => set({ periodDays: Number(e.target.value) })}>
-              <option value={7}>7</option>
-              <option value={30}>30</option>
-              <option value={90}>90</option>
+              <option value={31}>Last full month</option>
+              <option value={7}>Last 7 days</option>
+              <option value={30}>Last 30 days</option>
+              <option value={90}>Last 90 days</option>
             </select>
           </div>
           <div>
@@ -222,10 +223,13 @@ export default function ReportEditor({
         <div style={{ marginTop: 12 }}>
           <label style={label}>{t("repWorkDone")}</label>
           <textarea
-            style={{ ...input, minHeight: 110, fontFamily: "ui-monospace, monospace", resize: "vertical" }}
+            style={{ ...input, minHeight: 130, resize: "vertical", lineHeight: 1.5 }}
             value={draft.notes} onChange={e => set({ notes: e.target.value })} maxLength={8000}
-            placeholder={"## June\n- Published /guides/transfer-pricing\n- Fixed 12 broken links"}
+            placeholder={"- Rewrote the deck staining page with new photos\n- Added 4 project photos to the Google profile\n\n## Next month\n- Publish a Grants Pass service-area page"}
           />
+          <div style={{ fontSize: 11.5, color: "var(--color-text-secondary)", marginTop: 4 }}>
+            Shown to the client as &ldquo;What we did&rdquo;. One item per line starting with &ldquo;-&rdquo;; a line starting with &ldquo;## &rdquo; becomes a heading, such as &ldquo;## Next month&rdquo;.
+          </div>
         </div>
 
         {error && <div style={{ marginTop: 10, fontSize: 12, color: "var(--color-accent-red, #dc2626)" }}>{error}</div>}

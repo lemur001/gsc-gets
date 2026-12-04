@@ -89,13 +89,30 @@ export default function ReportsPage() {
     }
   };
 
+  // Send now opens a review step: the automatic opening paragraph, editable, then Send.
+  const [review, setReview] = useState<{ report: ReportRow; text: string; loading: boolean; error: string } | null>(null);
+
   const onSendNow = async (r0: ReportRow) => {
+    setReview({ report: r0, text: "", loading: true, error: "" });
+    try {
+      const r = await fetch(`/api/reports/${r0.id}/draft`, { cache: "no-store" });
+      const body = await r.json().catch(() => ({}));
+      setReview(v => v && v.report.id === r0.id
+        ? { ...v, loading: false, text: String(body.summary ?? ""), error: r.ok ? "" : String(body.error ?? r.status) }
+        : v);
+    } catch (e) {
+      setReview(v => v && { ...v, loading: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const sendReviewed = async (r0: ReportRow, summary: string) => {
+    setReview(null);
     setBusyId(r0.id);
     try {
       const r = await fetch(`/api/reports/${r0.id}/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lang: typeof navigator !== "undefined" ? navigator.language : undefined }),
+        body: JSON.stringify({ lang: typeof navigator !== "undefined" ? navigator.language : undefined, summary }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) { setNote(`${t("repSendNow")}: ${String(body.error ?? r.status)}`); return; }
@@ -193,7 +210,7 @@ export default function ReportsPage() {
                   <div style={{ fontSize: 12.5, color: "var(--color-text-secondary)", marginTop: 3, display: "flex", gap: 10, flexWrap: "wrap" }}>
                     <span>{r.siteDomain}</span>
                     <span>· {t(`repTemplate_${r.template}` as never) || r.template}</span>
-                    <span>· {t("repPeriod")} {r.periodDays}d</span>
+                    <span>· {r.periodDays === 31 ? "Last full month" : `${t("repPeriod")} ${r.periodDays}d`}</span>
                     <span title={t("repLang" as never) || "Language"}>· {REPORT_LANG_OPTIONS.find(o => o.value === r.lang)?.label ?? r.lang}</span>
                     <span aria-label={t("repSchedule")}>· {t(`repSchedule_${r.schedule}` as never) || r.schedule}{r.schedule !== "off" ? ` (d${r.sendDay})` : ""}</span>
                     {r.recipients.length > 0 && <span>· {r.recipients.length} @</span>}
@@ -276,6 +293,43 @@ export default function ReportsPage() {
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {review && (
+        <div role="dialog" aria-modal="true" aria-label="Review before sending"
+          onClick={() => setReview(null)}
+          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div onClick={e => e.stopPropagation()} className="card"
+            style={{ width: "min(640px, 100%)", padding: 22, display: "flex", flexDirection: "column", gap: 12, background: "var(--color-card)" }}>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: "var(--color-text-primary)" }}>Review before sending</div>
+              <div style={{ fontSize: 12.5, color: "var(--color-text-secondary)", marginTop: 3 }}>
+                {review.report.title} · {review.report.siteDomain}
+                {review.report.recipients.length > 0 ? ` · to ${review.report.recipients.join(", ")}` : " · no recipients set"}
+              </div>
+            </div>
+            <label style={{ fontSize: 12, fontWeight: 600, color: "var(--color-text-secondary)" }}>
+              Opening summary (the client reads this first; edit it or leave the draft)
+            </label>
+            {review.loading ? (
+              <div style={{ fontSize: 13, color: "var(--color-text-secondary)", display: "flex", gap: 8, alignItems: "center", padding: "24px 0" }}>
+                <Loader2 size={14} className="rep-spin" /> Writing the draft from this period&apos;s numbers…
+              </div>
+            ) : (
+              <textarea value={review.text} onChange={e => setReview(v => v && { ...v, text: e.target.value })} rows={8}
+                style={{ width: "100%", padding: "10px 12px", borderRadius: 8, border: "1px solid var(--color-border)", background: "var(--color-bg, transparent)", color: "var(--color-text-primary)", fontSize: 14, lineHeight: 1.55, resize: "vertical", fontFamily: "inherit" }} />
+            )}
+            {review.error && <div style={{ fontSize: 12, color: "var(--color-accent-red, #dc2626)" }}>Could not build the draft: {review.error}</div>}
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button onClick={() => setReview(null)} style={btn}>Cancel</button>
+              <a href={`/api/reports/${review.report.id}/preview?summary=${encodeURIComponent(review.text)}`} target="_blank" rel="noreferrer"
+                style={{ ...btn, textDecoration: "none" }}><FileText size={13} /> Preview</a>
+              <button onClick={() => void sendReviewed(review.report, review.text)} disabled={review.loading} style={{ ...btnPrimary, opacity: review.loading ? 0.6 : 1 }}>
+                <Send size={13} /> {review.report.recipients.length ? "Send" : "Create snapshot"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
