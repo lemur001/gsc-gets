@@ -8,7 +8,7 @@
 // paying for volumes, and no fake period — the rows are one 90-day total per pair, and the
 // header says which 90 days.
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import { Download, Loader2, Search } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { withShare, isGuestView } from "@/lib/shareParam";
@@ -184,31 +184,63 @@ function KeywordsTable({
   const safePage = Math.min(page, pageCount - 1);
   const visible = rows.slice(safePage * pageSize, safePage * pageSize + pageSize);
 
-  // Rank tracker integration: one-click "Track" per keyword
-  const [tracked, setTracked] = useState<Set<string>>(new Set());
-  useEffect(() => {
+  // Rank tracker integration: "+" starts tracking a keyword, the check stops it again.
+  // Keyed per site: the same query on two sites is two tracked keywords. Value = the row id
+  // (null while the add is in flight), which is what DELETE takes.
+  const [tracked, setTracked] = useState<Map<string, string | null>>(new Map());
+  const trackKey = (site: string, query: string) => `${site}\n${query.trim().toLowerCase()}`;
+  const loadTracked = useCallback(() => {
     if (!siteDbId || guest) return;
     fetch(`/api/rank/keywords?siteId=${encodeURIComponent(siteDbId)}`)
       .then(r => r.json())
-      .then(d => { if (Array.isArray(d.keywords)) setTracked(new Set(d.keywords.map((k: { keyword: string }) => String(k.keyword).toLowerCase()))); })
+      .then(d => {
+        if (!Array.isArray(d.keywords)) return;
+        setTracked(new Map(d.keywords.map((k: { id: string; siteId: string; keyword: string }) =>
+          [trackKey(k.siteId, String(k.keyword)), k.id] as const)));
+      })
       .catch(() => {});
   }, [siteDbId, guest]);
+  useEffect(() => { loadTracked(); }, [loadTracked]);
 
   const track = (query: string, siteIdOverride?: string) => {
     if (guest) return;
     const targetSiteId = siteIdOverride || siteDbId;
     const kw = query.trim().toLowerCase();
-    if (!kw || tracked.has(kw) || !targetSiteId || targetSiteId === "all") return;
-    setTracked(prev => new Set(prev).add(kw));
+    if (!kw || !targetSiteId || targetSiteId === "all") return;
+    const key = trackKey(targetSiteId, kw);
+    if (tracked.has(key)) return;
+    setTracked(prev => new Map(prev).set(key, null));
     fetch("/api/rank/keywords", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ siteId: targetSiteId, keywords: [kw] }),
     })
-      .then(() => fetch("/api/rank/check", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ siteId: targetSiteId }),
-      }))
-      .catch(() => {});
+      .then(r => r.json())
+      .then(d => {
+        const id = Array.isArray(d?.ids) ? d.ids[0] : null;
+        if (id) setTracked(prev => new Map(prev).set(key, String(id)));
+        else loadTracked();
+        return fetch("/api/rank/check", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ siteId: targetSiteId }),
+        });
+      })
+      .catch(() => loadTracked());
+  };
+
+  const untrack = (query: string, siteIdOverride?: string) => {
+    if (guest) return;
+    const targetSiteId = siteIdOverride || siteDbId;
+    const key = trackKey(targetSiteId, query);
+    const id = tracked.get(key);
+    if (!id) return; // still being added
+    if (!window.confirm(`Stop tracking "${query}"? Its rank history in the Rank Tracker is deleted too.`)) return;
+    setTracked(prev => { const next = new Map(prev); next.delete(key); return next; });
+    fetch("/api/rank/keywords", {
+      method: "DELETE", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ siteId: targetSiteId, ids: [id] }),
+    })
+      .then(r => { if (!r.ok) loadTracked(); })
+      .catch(() => loadTracked());
   };
 
   const rowKey = (k: StrikingKeyword) => `${k.query}\n${k.fullUrl}`;
@@ -295,8 +327,9 @@ function KeywordsTable({
                 }}>
                   {/* Query */}
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden", minWidth: 0 }}>
-                    {!guest && (tracked.has(item.query.toLowerCase()) ? (
-                      <span title={t("rankTracked")} style={{ color: "#10B981", flexShrink: 0, fontSize: "12px" }}>✓</span>
+                    {!guest && (tracked.has(trackKey(item.siteId || siteDbId, item.query)) ? (
+                      <button type="button" onClick={() => untrack(item.query, item.siteId)} title={t("rankUntrack")}
+                        style={{ width: "17px", height: "17px", borderRadius: "4px", border: "1px solid #10B981", background: "rgba(16,185,129,0.1)", color: "#10B981", cursor: "pointer", fontSize: "12px", lineHeight: 1, padding: 0, flexShrink: 0 }}>✓</button>
                     ) : (
                       <button type="button" onClick={() => track(item.query, item.siteId)} title={t("rankTrack")}
                         style={{ width: "17px", height: "17px", borderRadius: "4px", border: "1px solid var(--color-border)", background: "none", color: "var(--color-text-secondary)", cursor: "pointer", fontSize: "12px", lineHeight: 1, padding: 0, flexShrink: 0 }}>+</button>
