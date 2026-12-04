@@ -150,7 +150,10 @@ async function handleMessage(msg: RpcMsg, userId: string, ws: CallScope): Promis
         return rpcResult(id, { content: [{ type: "text", text: refused }], isError: true });
       }
       try {
-        const result = await tool.handler(userId, params?.arguments ?? {});
+        // For tools that only sometimes cost money (serpmon_run: free on A-Parser, paid on a SERP
+        // key), the handler decides; it gets the same refusal a "paid" tool would have produced.
+        const spendRefusal = refusal(name, { cost: "paid" }, ws.role, ws.capabilities, ws.grant);
+        const result = await tool.handler(userId, params?.arguments ?? {}, { spendRefusal });
         return rpcResult(id, { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], isError: false });
       } catch (e) {
         // Tool-level errors go back as tool results (isError) so the agent can read and react.

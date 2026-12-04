@@ -186,8 +186,9 @@ function KeywordsTable({
 
   // Rank tracker integration: "+" starts tracking a keyword, the check stops it again.
   // Keyed per site: the same query on two sites is two tracked keywords. Value = the row id
-  // (null while the add is in flight), which is what DELETE takes.
-  const [tracked, setTracked] = useState<Map<string, string | null>>(new Map());
+  // (empty while the add is in flight). One keyword can be tracked several times (locations,
+  // devices), so every row id is kept and untracking removes them all.
+  const [tracked, setTracked] = useState<Map<string, string[]>>(new Map());
   const trackKey = (site: string, query: string) => `${site}\n${query.trim().toLowerCase()}`;
   const loadTracked = useCallback(() => {
     if (!siteDbId || guest) return;
@@ -195,8 +196,12 @@ function KeywordsTable({
       .then(r => r.json())
       .then(d => {
         if (!Array.isArray(d.keywords)) return;
-        setTracked(new Map(d.keywords.map((k: { id: string; siteId: string; keyword: string }) =>
-          [trackKey(k.siteId, String(k.keyword)), k.id] as const)));
+        const next = new Map<string, string[]>();
+        for (const k of d.keywords as { id: string; siteId: string; keyword: string }[]) {
+          const key = trackKey(k.siteId, String(k.keyword));
+          next.set(key, [...(next.get(key) ?? []), k.id]);
+        }
+        setTracked(next);
       })
       .catch(() => {});
   }, [siteDbId, guest]);
@@ -209,15 +214,15 @@ function KeywordsTable({
     if (!kw || !targetSiteId || targetSiteId === "all") return;
     const key = trackKey(targetSiteId, kw);
     if (tracked.has(key)) return;
-    setTracked(prev => new Map(prev).set(key, null));
+    setTracked(prev => new Map(prev).set(key, []));
     fetch("/api/rank/keywords", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ siteId: targetSiteId, keywords: [kw] }),
     })
       .then(r => r.json())
       .then(d => {
-        const id = Array.isArray(d?.ids) ? d.ids[0] : null;
-        if (id) setTracked(prev => new Map(prev).set(key, String(id)));
+        const ids = Array.isArray(d?.ids) ? d.ids.map(String) : [];
+        if (ids.length) setTracked(prev => new Map(prev).set(key, ids));
         else loadTracked();
         return fetch("/api/rank/check", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -231,13 +236,13 @@ function KeywordsTable({
     if (guest) return;
     const targetSiteId = siteIdOverride || siteDbId;
     const key = trackKey(targetSiteId, query);
-    const id = tracked.get(key);
-    if (!id) return; // still being added
+    const ids = tracked.get(key);
+    if (!ids?.length) return; // still being added
     if (!window.confirm(`Stop tracking "${query}"? Its rank history in the Rank Tracker is deleted too.`)) return;
     setTracked(prev => { const next = new Map(prev); next.delete(key); return next; });
     fetch("/api/rank/keywords", {
       method: "DELETE", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ siteId: targetSiteId, ids: [id] }),
+      body: JSON.stringify({ siteId: targetSiteId, ids }),
     })
       .then(r => { if (!r.ok) loadTracked(); })
       .catch(() => loadTracked());

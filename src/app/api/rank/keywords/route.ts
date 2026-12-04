@@ -83,6 +83,7 @@ export async function GET(req: Request) {
     hasSerpKey: !!creds,
     keywords: keywords.map(k => ({
       id: k.id,
+      siteId: k.siteId,
       keyword: k.keyword,
       country: k.country,
       lang: k.lang,

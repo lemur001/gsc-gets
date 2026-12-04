@@ -23,6 +23,7 @@ const TICK_MS = 60_000;               // 1 minute
 const TICK_BUDGET_MS = 50_000;        // work per tick; the loop never holds the flag longer on purpose
 const FIRST_TICK_MS = 45_000;         // first pass shortly after boot, like the other loops
 const STALE_RUN_MS = 12 * 60 * 60_000; // a run older than 12 h is a dead process's leftover
+const loggedStarts = new Set<string>();
 
 let started = false;
 let running = false;
@@ -87,7 +88,16 @@ async function tick(): Promise<void> {
         // no_keywords is the quiet normal case (an empty project sits in the due list forever);
         // anything else is configuration the owner has to fix, so it is worth a line.
         if ("error" in res && res.error !== "no_keywords") {
-          console.log(`[serpmon-cron] scheduled start for project ${p.id}: ${res.error}`);
+          // Once per project and reason per process: a project that cannot start (say, no
+          // A-Parser and paid scheduled runs not enabled) is due again every tick.
+          const said = `${p.id}:${res.error}`;
+          if (!loggedStarts.has(said)) {
+            loggedStarts.add(said);
+            console.log(`[serpmon-cron] scheduled start for project ${p.id}: ${res.error}` +
+              (res.error === "no_creds" ? " (no A-Parser; set GSCGETS_SERPMON_SCHEDULED_PAID=true to let schedules use a paid SERP key)" : ""));
+          }
+        } else if (!("error" in res)) {
+          for (const k of loggedStarts) if (k.startsWith(`${p.id}:`)) loggedStarts.delete(k);
         }
       } catch (e) {
         console.warn(`[serpmon-cron] scheduled start for project ${p.id} failed:`, e);

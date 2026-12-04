@@ -2220,7 +2220,7 @@ model SerpKeyword {
 model SerpRun {
   id         String    @id @default(cuid())
   projectId  String
-  trigger    String                        // "schedule" | "manual"
+  trigger    String                        // "schedule" | "manual" | "manual-paid" (manual, on a paid key)
   status     String    @default("running") // running | done | aborted
   startedAt  DateTime  @default(now())
   finishedAt DateTime?

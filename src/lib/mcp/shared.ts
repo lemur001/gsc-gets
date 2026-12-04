@@ -43,7 +43,8 @@ export interface McpTool {
    * imply. Unset = derived as before (paid → spend, mutating → write, else read).
    */
   capability?: Capability;
-  handler: (userId: string, args: Json) => Promise<unknown>;
+  /** ctx.spendRefusal: why this caller may not spend the owner's credits, or null if it may. */
+  handler: (userId: string, args: Json, ctx?: { spendRefusal: string | null }) => Promise<unknown>;
 }
 
 // ─── numeric helpers ────────────────────────────────────────────────────────────

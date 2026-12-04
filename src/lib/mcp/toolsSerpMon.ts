@@ -4,15 +4,15 @@
 // Like toolsDrops, everything here mirrors a UI flow one-to-one: the same store functions,
 // the same query shapes, the same clamps. All reads are local SQLite ("local"); the one tool
 // that reaches outside the instance is serpmon_run — it talks to the instance owner's own
-// self-hosted A-Parser through the user's proxies, or a paid Serper/DataForSEO key when A-Parser
-// is not set up. It is therefore "paid": it needs the `spend` right, and confirm: true when the
-// source is a paid key.
+// self-hosted A-Parser through the user's proxies ("net", free), or a paid Serper/DataForSEO key
+// when A-Parser is not set up. Only in that second case does it need the `spend` right and
+// confirm: true; the handler checks both against the source it will actually use.
 
 import { type Json, type McpTool, lim } from "./shared";
 import { listProjects, listRuns, marketRows, keywordHistory } from "@/lib/serpmon/store";
 import { domainRows } from "@/lib/serpmon/domains";
 import { startRun } from "@/lib/serpmon/collector";
-import { isMeteredProvider, serpmonProviderName } from "@/lib/serpmon/creds";
+import { getSerpmonCreds, isMeteredProvider } from "@/lib/serpmon/creds";
 import { assertConfirmed } from "./shared";
 import type { DomainQuery, MarketQuery } from "@/lib/serpmon/types";
 
@@ -163,10 +163,10 @@ export const SERPMON_TOOLS: McpTool[] = [
 
   {
     name: "serpmon_run",
-    cost: "paid",
+    cost: "net",
     idempotent: false,
     description:
-      "Start a SERP Monitor check now (manual trigger): every active keyword of the project is re-collected top-N through the configured SERP source (A-Parser if set up, otherwise the Serper or DataForSEO key; those are paid per search, so then it needs confirm: true — ask the user first). ASYNCHRONOUS: returns the new runId immediately and snapshots appear per keyword while it runs; check progress and the storm verdict with serpmon_storms. Error codes: cooldown (checked within the last 10 minutes — pass force: true to run anyway), already_running, no_creds (no SERP source configured), no_keywords, not_found.",
+      "Start a SERP Monitor check now (manual trigger): every active keyword of the project is re-collected top-N through the configured SERP source (A-Parser if set up, otherwise the Serper or DataForSEO key; those are paid per search, so then it needs the spend right and confirm: true — ask the user first). ASYNCHRONOUS: returns the new runId immediately and snapshots appear per keyword while it runs; check progress and the storm verdict with serpmon_storms. Error codes: cooldown (checked within the last 10 minutes — pass force: true to run anyway), already_running, no_creds (no SERP source configured), no_keywords, not_found.",
     inputSchema: {
       type: "object",
       required: ["project_id"],
@@ -176,10 +176,14 @@ export const SERPMON_TOOLS: McpTool[] = [
         confirm: { type: "boolean", description: "required when the source is a paid key (Serper, DataForSEO): the user agreed to spend credits" },
       },
     },
-    handler: async (userId, args) => {
-      if (isMeteredProvider(await serpmonProviderName(userId))) assertConfirmed(args, "serpmon_run with a paid SERP key");
-      // Reaching this handler at all means the token carries `spend` (cost: "paid").
-      const res = await startRun(userId, projectId(args), "manual", { force: args.force === true, canSpend: true });
+    handler: async (userId, args, ctx) => {
+      // Decide from the source startRun will really use: a half-configured A-Parser falls back
+      // to the paid key, so "A-Parser is configured" alone is not proof the run is free.
+      const source = await getSerpmonCreds(userId);
+      const paid = isMeteredProvider(source?.provider ?? null);
+      if (paid && ctx?.spendRefusal) throw new Error(ctx.spendRefusal);
+      if (paid) assertConfirmed(args, "serpmon_run with a paid SERP key");
+      const res = await startRun(userId, projectId(args), "manual", { force: args.force === true, canSpend: paid });
       if ("error" in res) return { started: false, error: res.error };
       return {
         started: true,

@@ -53,6 +53,9 @@ export { clientIpFromHeaders } from "@/lib/security/clientIp";
 
 export class LoginAttemptLimiter {
   private readonly buckets = new Map<string, number[]>();
+  /** (address, account) pairs that have signed in successfully: exempt from the account-wide
+   *  ceiling, so a flood from other addresses cannot lock the owner out of their usual one. */
+  private readonly trusted = new Set<string>();
   private readonly accountFailures: number;
   private readonly ipFailures: number;
   private readonly accountGlobalFailures: number;
@@ -71,8 +74,9 @@ export class LoginAttemptLimiter {
    * Reserve one attempt, or refuse it.
    *
    * With a known address, three buckets apply: (address, account), address, and the account
-   * across all addresses. A stranger who knows the owner's email can then only lock out their own
-   * address, not the owner. With no trustworthy address ("unknown": a proxy in front and no
+   * across all addresses. A stranger who knows the owner's email locks out only their own address
+   * with the first two. The account-wide ceiling (100) can still be hit by a flood from many
+   * addresses, so an address that has signed in to that account before is exempt from it. With no trustworthy address ("unknown": a proxy in front and no
    * GSCGETS_CLIENT_IP_HEADER) every client looks the same, so there is no shared address bucket
    * (it would let anyone lock out every login) and the account bucket allows `ipFailures`.
    *
@@ -97,6 +101,12 @@ export class LoginAttemptLimiter {
 
   /** A correct password. Clears that account's failures; removes only this attempt from the address bucket. */
   succeed(ip: string, email: string, stamp: number): void {
+    const address = ip.trim().slice(0, 128);
+    const account = normalizeLoginEmail(email);
+    if (address && address !== "unknown" && account) {
+      this.trusted.add(`${address}|${account}`);
+      if (this.trusted.size > MAX_KEYS) this.trusted.delete(this.trusted.values().next().value as string);
+    }
     for (const check of this.bucketsFor(ip, email)) {
       if (check.scope === "account") { this.buckets.delete(check.key); continue; }
       const list = this.buckets.get(check.key);
@@ -116,7 +126,9 @@ export class LoginAttemptLimiter {
     if (account) {
       if (known) {
         out.push({ key: `pair:${address}|${account}`, limit: this.accountFailures, scope: "account" });
-        out.push({ key: `acct:${account}`, limit: this.accountGlobalFailures, scope: "account" });
+        if (!this.trusted.has(`${address}|${account}`)) {
+          out.push({ key: `acct:${account}`, limit: this.accountGlobalFailures, scope: "account" });
+        }
       } else {
         out.push({ key: `acct-unknown:${account}`, limit: this.ipFailures, scope: "account" });
       }
@@ -135,6 +147,9 @@ export class LoginAttemptLimiter {
   private push(key: string, stamp: number, now: number): void {
     const list = this.live(key, now);
     list.push(stamp);
+    // Re-inserted, so the map's order is last use and overflow evicts the stalest bucket, not
+    // the oldest-created one (which an attacker could otherwise push out on purpose).
+    this.buckets.delete(key);
     this.buckets.set(key, list);
   }
 

@@ -16,7 +16,7 @@ same as a 9-keyword check: proxy traffic. There is no per-request bill.
 - **Or a paid key** (Serper, then DataForSEO) saved in the same settings, used only when A-Parser
   is not set up. Those bill per search, so:
   - "Check now" uses a paid key only for people whose role has `spend` (owner, admin). An MCP
-    token needs `spend` too, plus `confirm: true` on `serpmon_run`.
+    token needs `spend` too, plus `confirm: true` on `serpmon_run` (only when the source is a paid key).
   - Scheduled runs never use a paid key unless the server sets
     `GSCGETS_SERPMON_SCHEDULED_PAID=true`. Without it, a scheduled run with no A-Parser ends as
     `no_creds`.

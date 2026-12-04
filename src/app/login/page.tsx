@@ -29,7 +29,7 @@ const content = {
       { title: "Your data, your server", desc: "Self-hosted. Your Search Console data never leaves your VPS." },
     ],
     getStarted: "Get started",
-    signInSub: "Sign in with your Google account. The first account becomes the owner of this dashboard.",
+    signInSub: "Sign in with the Google account set as this dashboard's owner (GSCGETS_OWNER_EMAIL).",
     signIn: "Sign in with Google",
     signInSubOwner: "Sign in with your email and password. Google stays connected for Search Console and Analytics data.",
     signInSubBoth: "Sign in with the owner's Google account. Team members sign in with a password.",

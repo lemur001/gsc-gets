@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { workspaceUserId } from "@/lib/team/workspace";
+import { getUserSerpCreds } from "@/lib/rank";
 import { localSchemaMissing } from "@/lib/local/store";
 import { runGridPreset } from "@/lib/localGrid/preset";
 import type { CreateGridScanProblem } from "@/lib/localGrid/run";
@@ -30,6 +31,12 @@ export async function POST(req: Request) {
   if (!id) return NextResponse.json({ error: "id_required" }, { status: 400 });
 
   try {
+    // A scan is gridSize² searches. On anything but a self-hosted A-Parser that bills the owner,
+    // so it takes the `spend` right, not just `act`.
+    const serp = await getUserSerpCreds(userId);
+    if (serp && serp.provider !== "aparser" && !(await workspaceUserId("spend"))) {
+      return NextResponse.json({ error: "spend_required", hint: "Your role cannot spend the workspace's SERP credits." }, { status: 403 });
+    }
     const fired = await runGridPreset(userId, id);
     if (!fired.ok) return NextResponse.json({ error: fired.error }, { status: 404 });
     if (!fired.result.ok) {

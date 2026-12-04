@@ -18,9 +18,23 @@ railway whoami >/dev/null 2>&1 || railway login
 # ── Already set up? Then this is just a redeploy. ─────────────────────────────────────────
 # Read the variables into a string first: piping straight into `grep -q` can end the CLI with
 # EPIPE, which under pipefail would send a redeploy down the first-time path.
+has_owner() { [[ $'\n'"$1" == *$'\nOWNER_EMAIL='* ]]; }
 EXISTING_VARS=""
-if railway status >/dev/null 2>&1; then EXISTING_VARS="$(railway variable list -s "$SERVICE" --kv 2>/dev/null || true)"; fi
-if [[ $'\n'"$EXISTING_VARS" == *$'\nOWNER_EMAIL='* ]]; then
+if railway status >/dev/null 2>&1; then
+  EXISTING_VARS="$(railway variable list -s "$SERVICE" --kv 2>/dev/null || true)"
+  # Projects made by an older version of this script named the service "gscgets". Use it rather
+  # than building a second, empty instance next to it.
+  if ! has_owner "$EXISTING_VARS" && [[ -z "${RAILWAY_SERVICE_NAME:-}" ]]; then
+    OLD_VARS="$(railway variable list -s gscgets --kv 2>/dev/null || true)"
+    if has_owner "$OLD_VARS"; then SERVICE=gscgets; EXISTING_VARS="$OLD_VARS"; fi
+  fi
+  SERVICES="$(railway service list 2>/dev/null || true)"
+  if ! has_owner "$EXISTING_VARS" && [[ "${SERVICES,,}" == *gsc* ]]; then
+    fail "This folder is linked to a Railway project that already has a GSC Gets service, but it has no OWNER_EMAIL.
+Set RAILWAY_SERVICE_NAME to that service's name and run again, or unlink with: railway unlink"
+  fi
+fi
+if has_owner "$EXISTING_VARS"; then
   say "Deploying the current code to Railway..."
   railway up -s "$SERVICE" --detach
   say "Uploaded. Watch it with:  railway logs -s $SERVICE"

@@ -39,9 +39,19 @@ function generatePassword() {
 const prisma = createPrisma();
 
 try {
+  const ifMissing = process.argv.includes("--if-missing");
+  // Checked first: on every later boot of a deployment that already has an owner this must be a
+  // no-op, even if OWNER_EMAIL / OWNER_PASSWORD have since been edited into something invalid.
+  const existingOwner = await prisma.user.findFirst({ where: { isOwner: true } })
+    ?? await prisma.user.findFirst({ orderBy: { id: "asc" } });
+
+  if (existingOwner && ifMissing) {
+    console.log(`Owner already exists (${existingOwner.email}); nothing to do.`);
+    process.exit(0);
+  }
+
   const email = String(arg("email") ?? "").trim().toLowerCase();
   const force = process.argv.includes("--force");
-  const ifMissing = process.argv.includes("--if-missing");
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     console.error("Usage: node scripts/create-owner.mjs --email you@example.com [--password '...'] [--force]");
     process.exit(1);
@@ -55,14 +65,6 @@ try {
   if (password.length < 12) {
     console.error("The password must be at least 12 characters.");
     process.exit(1);
-  }
-
-  const existingOwner = await prisma.user.findFirst({ where: { isOwner: true } })
-    ?? await prisma.user.findFirst({ orderBy: { id: "asc" } });
-
-  if (existingOwner && ifMissing) {
-    console.log(`Owner already exists (${existingOwner.email}); nothing to do.`);
-    process.exit(0);
   }
 
   if (existingOwner && !force) {

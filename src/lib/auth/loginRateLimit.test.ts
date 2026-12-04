@@ -109,3 +109,12 @@ test("without a trustworthy address, failures on other accounts never lock every
 test("normalizeLoginEmail folds case and drops surrounding space", () => {
   assert.equal(normalizeLoginEmail("  Owner@Example.com "), "owner@example.com");
 });
+
+test("an address that signed in before is not locked out by a flood from other addresses", () => {
+  const limiter = new LoginAttemptLimiter({ accountGlobalFailures: 3, now: () => 4_000_000 });
+  const ok = limiter.begin("203.0.113.7", "owner@example.com");
+  limiter.succeed("203.0.113.7", "owner@example.com", ok.stamp!);
+  for (let i = 0; i < 3; i++) limiter.begin(`198.51.100.${i + 1}`, "owner@example.com");
+  assert.equal(limiter.begin("198.51.100.99", "owner@example.com").allowed, false);
+  assert.equal(limiter.begin("203.0.113.7", "owner@example.com").allowed, true);
+});

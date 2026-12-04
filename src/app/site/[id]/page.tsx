@@ -5835,7 +5835,9 @@ export default function SitePage({
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             { }
             <img src={`/api/favicon?domain=${domain}`} width={14} height={14} alt="" style={{ borderRadius: "2px" }} onError={e=>((e.target as HTMLImageElement).style.display="none")} />
-            <SiteSwitcher domain={domain} textStyle={blurStyle} />
+            {readOnly
+              ? <span style={{ fontSize: "14px", fontWeight: 600, ...blurStyle }}>{domain}</span>
+              : <SiteSwitcher domain={domain} textStyle={blurStyle} />}
             <a href={`https://${domain}`} target="_blank" rel="noreferrer" title={t("openSite") || "Open site"}
               style={{ display: "flex", alignItems: "center", color: "var(--color-text-secondary)", flexShrink: 0, padding: "2px", borderRadius: "4px" }}
               onMouseEnter={e => (e.currentTarget.style.color = "var(--color-text-primary)")}

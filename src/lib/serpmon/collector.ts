@@ -79,7 +79,7 @@ export async function startRun(
 
   const run = await db.serpRun.create({
     // A paid run is recorded as "manual-paid" so its retry waves may keep using the paid key.
-    data: { projectId, trigger: trigger === "manual" && metered ? "manual-paid" : trigger, status: "running", planned },
+    data: { projectId, trigger: trigger === "manual" && creds.provider !== "aparser" ? "manual-paid" : trigger, status: "running", planned },
     select: { id: true },
   }) as { id: string };
 

@@ -184,7 +184,8 @@ const RUN_SELECT = {
 export function toRunSummary(r: RunRowLike, calibrating: boolean): RunSummary {
   return {
     id: r.id,
-    trigger: r.trigger === "manual" ? "manual" : "schedule",
+    // "manual-paid" is a manual run on a paid key (collector.ts); it is still a manual run.
+    trigger: r.trigger.startsWith("manual") ? "manual" : "schedule",
     status: r.status === "done" ? "done" : r.status === "aborted" ? "aborted" : "running",
     startedAt: r.startedAt.toISOString(),
     finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null,

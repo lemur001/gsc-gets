@@ -318,11 +318,11 @@ tiers. The capabilities a call needs follow from the declaration (`requiredCapab
 `readOnly: false` needs `write`, and a tool may name a stricter one (`execute_sql_query` needs the
 owner-only `manageSecrets`).
 
-**Paid tools.** `serpmon_run` (`toolsSerpMon.ts`) re-collects a SERP Monitor project through the
-configured SERP source. It needs `spend`, and when the source is a paid Serper or DataForSEO key it
-also requires `confirm: true` via `assertConfirmed()` (`shared.ts`), whose refusal text tells the
-agent to ask the human rather than retry with the flag set. A self-hosted A-Parser source is free
-and needs no confirmation. `local_grid_scan_run` and `local_grid_preset_run` (`toolsLocal.ts`) are
+**Paid tools.** `serpmon_run` (`toolsSerpMon.ts`) is declared `net`: on a self-hosted A-Parser it
+costs nothing. When the source it will actually use is a paid Serper or DataForSEO key, its handler
+requires the `spend` capability (the route passes the same refusal a `paid` tool would get, as
+`ctx.spendRefusal`) and `confirm: true` via `assertConfirmed()` (`shared.ts`), whose refusal text
+tells the agent to ask the human rather than retry with the flag set. `local_grid_scan_run` and `local_grid_preset_run` (`toolsLocal.ts`) are
 also declared `paid` (they issue gridSize² queries on the configured rank provider), so they need
 `spend` and always `confirm: true`. Paid runs are asynchronous: they return an id
 immediately and the agent polls (`serpmon_storms`, `local_grid_scans`).
