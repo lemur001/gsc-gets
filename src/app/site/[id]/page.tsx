@@ -1,5 +1,6 @@
 "use client";
 
+import SiteSwitcher from "@/components/SiteSwitcher";
 import { Fragment, useState, useMemo, useRef, useEffect, useCallback } from "react";
 import ContentDecayMap from "@/components/ContentDecayMap";
 import KeywordCannibalization from "@/components/KeywordCannibalization";
@@ -20,7 +21,7 @@ import UptimePanel from "@/components/uptime/UptimePanel";
 import IndexAutoPanel from "@/components/IndexAutoPanel";
 import {
   ALGO_UPDATES, ALGO_UPDATE_COLORS, snapToChartLabel, snapBackToChartLabel, updateEnd,
-  algoChartLabel, algoImpact, withNeighbours, type AlgoImpactResult,
+  algoChartLabel, algoImpact, withNeighbours, algoUpdateSummary, algoUpdateUrl, type AlgoImpactResult,
   type AlgoUpdate, type AlgoUpdateType,
 } from "@/lib/algoUpdates";
 import { buildCandleRows, type MetricCandle } from "@/lib/chartCandles";
@@ -3938,9 +3939,9 @@ function YandexIconSite({ size = 14 }: { size?: number }) {
  *
  * Recharts injects `viewBox` when a label is given as an element.
  */
-function AlgoMarkerLabel({ viewBox, text, impact, color, title }: {
+function AlgoMarkerLabel({ viewBox, text, impact, color, title, href }: {
   viewBox?: { x?: number; y?: number }; text: string; impact: AlgoImpactResult;
-  color: string; title: string;
+  color: string; title: string; href: string;
 }) {
   const x = viewBox?.x ?? 0;
   // 6px above the plot area rather than 4: the descender-free label still needs room for its
@@ -3949,7 +3950,11 @@ function AlgoMarkerLabel({ viewBox, text, impact, color, title }: {
   const pct = impact.ok ? impact.clicks : null;
   const tone = pct == null ? "" : pct > 0 ? "#10B981" : pct < 0 ? "#EF4444" : "var(--color-text-tertiary)";
   return (
-    <text x={x} y={y} textAnchor="middle" fontSize={9} fontWeight={600}>
+    // Clicking the label opens Google's own page for the update. stopPropagation keeps the click
+    // from also reaching the chart's own click handler (adding a note on that day).
+    <text x={x} y={y} textAnchor="middle" fontSize={9} fontWeight={600}
+      style={{ cursor: "pointer", pointerEvents: "all" }}
+      onClick={e => { e.stopPropagation(); window.open(href, "_blank", "noopener,noreferrer"); }}>
       {/* All four metrics live in a native SVG tooltip rather than in the label. Four figures at
           9px, on a chart where two updates can sit days apart, is unreadable — and clicks is the
           one people actually decide on. The rest are a hover away, and the Annotations tab lists
@@ -3967,11 +3972,14 @@ function AlgoMarkerLabel({ viewBox, text, impact, color, title }: {
 }
 
 /** Multi-line hover text for an update marker: every metric, or a reason there is no figure. */
-function algoImpactTitle(name: string, range: string, impact: AlgoImpactResult, t: (k: never) => string): string {
+function algoImpactTitle(name: string, range: string, impact: AlgoImpactResult, t: (k: never) => string, summary = ""): string {
+  // Google's own words about the update come right after its name, then what it did to this site.
+  const head = [name, range, summary && `\n${summary}\n`].filter(Boolean);
+  const footer = `\n${t("algoOpenGoogle" as never)}`;
   if (!impact.ok) {
     // "Waiting for data" and "cannot be separated from the update next to it" call for different
     // reactions — one resolves itself in a week, the other never will.
-    return `${name}\n${range}\n${t((impact.reason === "adjacent" ? "algoImpactAdjacent" : "algoImpactUnknown") as never)}`;
+    return [...head, t((impact.reason === "adjacent" ? "algoImpactAdjacent" : "algoImpactUnknown") as never), footer].join("\n");
   }
   const sign = (v: number) => (v > 0 ? "+" : "");
   const lines = [
@@ -3986,7 +3994,7 @@ function algoImpactTitle(name: string, range: string, impact: AlgoImpactResult, 
     .replace("{b}", String(impact.beforeDays))
     .replace("{a}", String(impact.afterDays));
   const caveat = impact.confident ? null : t("algoImpactApprox" as never);
-  return [name, range, ...lines, window, caveat].filter(Boolean).join("\n");
+  return [...head, ...lines, window, caveat, footer].filter(Boolean).join("\n");
 }
 
 /** An update as the chart needs it: snapped to real axis labels, with its measured impact. */
@@ -4017,7 +4025,8 @@ function renderAlgoMarkers(updates: AlgoMarker[], t: (k: never) => string, label
             text={algoChartLabel(u)}
             impact={u.impact}
             color={ALGO_UPDATE_COLORS[u.type]}
-            title={algoImpactTitle(u.name, updateEnd(u) ? `${u.date} → ${updateEnd(u)}` : u.date, u.impact, t)}
+            title={algoImpactTitle(u.name, updateEnd(u) ? `${u.date} → ${updateEnd(u)}` : u.date, u.impact, t, algoUpdateSummary(u))}
+            href={algoUpdateUrl(u)}
           />
         } />
       {/* Closing edge, thinner and faded: the rollout end is a softer fact than its start, and
@@ -5826,7 +5835,7 @@ export default function SitePage({
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             { }
             <img src={`/api/favicon?domain=${domain}`} width={14} height={14} alt="" style={{ borderRadius: "2px" }} onError={e=>((e.target as HTMLImageElement).style.display="none")} />
-            <span style={{ fontSize: "14px", fontWeight: 600, ...blurStyle }}>{domain}</span>
+            <SiteSwitcher domain={domain} textStyle={blurStyle} />
             <a href={`https://${domain}`} target="_blank" rel="noreferrer" title={t("openSite") || "Open site"}
               style={{ display: "flex", alignItems: "center", color: "var(--color-text-secondary)", flexShrink: 0, padding: "2px", borderRadius: "4px" }}
               onMouseEnter={e => (e.currentTarget.style.color = "var(--color-text-primary)")}

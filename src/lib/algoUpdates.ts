@@ -21,6 +21,35 @@ export interface AlgoUpdate {
   name: string;  // short label shown on the chart
   type: AlgoUpdateType;
   duration?: string;
+  /** Google's own page for this update (its Search Status Dashboard incident). */
+  url?: string;
+  /** Google's announcement text, links stripped, for the hover summary. */
+  summary?: string;
+}
+
+/** Status Dashboard history of ranking updates: where a built-in entry links, lacking its own page. */
+const RANKING_HISTORY = "https://status.search.google.com/products/rGHU1u87FJnkP6W2GwMi/history";
+const TYPE_DOCS: Record<AlgoUpdateType, string | null> = {
+  core: "https://developers.google.com/search/docs/appearance/core-updates",
+  spam: "https://developers.google.com/search/docs/appearance/spam-updates",
+  discover: null,
+  other: null,
+};
+const TYPE_SUMMARY: Record<AlgoUpdateType, string> = {
+  core: "A broad change to how Google's core ranking systems assess content. Applies globally.",
+  spam: "An update to Google's spam-detection systems. Applies globally.",
+  discover: "An update to how Google Discover selects content.",
+  other: "A Google ranking system update.",
+};
+
+/** Where clicking an update's label goes: its own Google page, else Google's docs for that kind. */
+export function algoUpdateUrl(u: AlgoUpdate): string {
+  return u.url ?? TYPE_DOCS[u.type] ?? RANKING_HISTORY;
+}
+
+/** The hover summary: Google's announcement, else a one-line description of the update type. */
+export function algoUpdateSummary(u: AlgoUpdate): string {
+  return u.summary ?? TYPE_SUMMARY[u.type];
 }
 
 export const ALGO_UPDATE_COLORS: Record<AlgoUpdateType, string> = {
@@ -305,6 +334,20 @@ export interface GoogleIncident {
   external_desc?: string;
   service_name?: string;
   status_impact?: string;
+  uri?: string;
+  updates?: { when?: string; text?: string }[];
+}
+
+/** Announcement text as plain prose: drop the inline `<https://…>` links, cap the length. */
+function incidentSummary(inc: GoogleIncident): string | undefined {
+  const posts = (inc.updates ?? []).filter(u => typeof u.text === "string" && u.text.trim())
+    .sort((a, b) => String(a.when ?? "").localeCompare(String(b.when ?? "")));
+  if (!posts.length) return undefined;
+  const clean = (t: string) => t.replace(/\s*<https?:\/\/[^>\s]+>/g, "").replace(/\s+/g, " ").trim();
+  const first = clean(posts[0].text!);
+  const last = clean(posts[posts.length - 1].text!);
+  const text = posts.length > 1 && last !== first && last.length < 120 ? `${first} ${last}` : first;
+  return text.length > 420 ? `${text.slice(0, 417).trimEnd()}…` : text;
 }
 
 /**
@@ -343,7 +386,13 @@ export function mapIncidentsToUpdates(incidents: GoogleIncident[]): AlgoUpdate[]
       ? `${Math.max(1, Math.round((Date.parse(endIso) - Date.parse(begin)) / 86_400_000))} days`
       : undefined;
 
-    out.push({ date: begin, end: hasEnd ? endIso : undefined, name, type, duration });
+    const uri = String(inc.uri ?? "");
+    const url = /^incidents\/[\w-]+$/.test(uri) ? `https://status.search.google.com/${uri}` : undefined;
+    const summary = incidentSummary(inc);
+    out.push({
+      date: begin, end: hasEnd ? endIso : undefined, name, type, duration,
+      ...(url ? { url } : {}), ...(summary ? { summary } : {}),
+    });
   }
 
   return out.sort((a, b) => a.date.localeCompare(b.date));

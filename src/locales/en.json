@@ -1595,6 +1595,7 @@
   "gapWriteNotVisible": "Keywords were saved but read back empty — the app and prisma are using different database files. Make DATABASE_URL an absolute path.",
   "algoImpactUnknown": "Not enough data on both sides of the rollout to judge.",
   "algoImpactAdjacent": "Another update ran too close by — its effect cannot be separated from this one.",
+  "algoOpenGoogle": "Click to open Google's page for this update.",
   "algoImpactWindow": "Measured on {b} days before and {a} after",
   "algoImpactApprox": "Short window — treat this as a hint, not a verdict.",
   "warmupTitle": "Warm up the keyword cache",

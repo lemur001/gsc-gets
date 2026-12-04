@@ -39,11 +39,22 @@ async function fetchSitesForAccount(account: {
   return response.data.siteEntry || [];
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   const userId = await workspaceUserId();
 
   if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  // ?local=1: the stored list only, no call to Google. For the site switcher, which opens on
+  // every click and must not wait on (or spend) a Search Console round trip.
+  if (new URL(req.url).searchParams.get('local') === '1') {
+    const sites = await prisma.site.findMany({
+      where: { userId, archivedAt: null, hidden: false },
+      select: { id: true, url: true },
+      orderBy: { url: 'asc' },
+    });
+    return NextResponse.json({ sites });
   }
 
   // ── Fetch ALL linked Google accounts for the admin user ──────────────────
