@@ -1,0 +1,32 @@
+# GSC Gets — Docker Compose deployment.
+# 1) cp .env.template .env  and fill in NEXTAUTH_URL, GOOGLE_CLIENT_ID/SECRET (the secret is generated)
+#    (DATABASE_URL is set by the container — leave it out or it will be overridden below)
+# 2) docker compose up -d
+# 3) open http://<HOST_BIND>:3000
+#
+# The SQLite database lives in the named volume `gscgets-data` and survives
+# updates: git pull && docker compose up -d --build
+
+services:
+  gscgets:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Publish on one host address only (your LAN IP). There is no default on purpose:
+      # an unset value fails instead of silently listening on every interface.
+      - "${HOST_BIND:?set HOST_BIND, e.g. 192.168.1.20}:${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      # Inside the container the DB always lives on the volume — overrides .env
+      DATABASE_URL: "file:/data/prod.db"
+      # Inside the container the app listens on all container interfaces; the port mapping
+      # above decides what the host exposes.
+      BIND_ADDR: "0.0.0.0"
+      # Next always listens on 3000 inside the container; PORT in .env only picks the host port.
+      PORT: "3000"
+    volumes:
+      - gscgets-data:/data
+
+volumes:
+  gscgets-data:
