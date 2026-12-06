@@ -6,7 +6,7 @@ import { signIn } from "next-auth/react";
 import {
   Search, EyeOff, Star, ExternalLink,
   ArrowUpDown, SlidersHorizontal, 
-  Globe, Monitor, FileText, ChevronDown, Check,
+  Globe, ChevronDown, Check,
   Image as ImageIcon, Video, Newspaper, Compass,
   Download, Tag, X, Loader2, 
 } from "lucide-react";
@@ -46,7 +46,6 @@ type Metric = "clicks" | "impressions" | "ctr" | "position";
 type SortBy = "az" | "total" | "growth" | "growth_pct" | "decline" | "decline_imp" | "decline_pos" | "tags";
 type Comparison = "disabled" | "previous" | "yoy" | "prev_month";
 type SearchType = "web" | "discover" | "news" | "image" | "video";
-type BrandedFilter = "all" | "branded" | "nonbranded";
 type UptimeFilter = "all" | "issues" | "down" | "up";
 
 // ─── Metric config ────────────────────────────────────────────────────────────
@@ -130,13 +129,6 @@ function pctStr(curr: number, prev: number, invert = false) {
 
 function getDomain(url: string) {
   return url.replace("sc-domain:", "").replace(/^https?:\/\//, "").replace(/\/$/, "");
-}
-
-// Deterministic branded ratio per site (0–1) based on URL hash
-function brandedRatio(url: string): number {
-  let h = 0;
-  for (const c of url) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return (h % 100) / 100;
 }
 
 // ─── Filter chip ──────────────────────────────────────────────────────────────
@@ -670,9 +662,6 @@ function PortfolioPageContent() {
   // a shared link reproduces the exact view. Bing/Yandex have no types — the menu greys the
   // section out on those tabs, and the engine fetches never carry the param.
   const [searchType, setSearchType] = usePersistedState<SearchType>("gsc_search_type", "web", isSearchType, "searchType");
-  const [branded, setBranded]       = useState<BrandedFilter>("all");
-  const [filterDimension, setFilterDimension] = useState<"query"|"page"|"country"|"device"|null>(null);
-  const [filterText, setFilterText] = useState("");
 
   type SyncStatus = "idle" | "syncing" | "done" | "error" | "reauth";
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
@@ -957,8 +946,6 @@ function PortfolioPageContent() {
     });
   }, [activeSites, period]);
   const activeFilterCount = [
-    branded !== "all",
-    filterDimension !== null && filterText.trim() !== "",
     !!activeTag,
     !!activeMarket,
     uptimeFilter !== "all",
@@ -1072,8 +1059,6 @@ function PortfolioPageContent() {
       const searchLower = search.toLowerCase();
 
       if (!domain.includes(searchLower) && !tagsStr.includes(searchLower)) return false;
-      if (branded === "branded"    && brandedRatio(s.url) <  0.45) return false;
-      if (branded === "nonbranded" && brandedRatio(s.url) >= 0.45) return false;
       if (activeTag && !(siteTags[s.id] || []).includes(activeTag)) return false;
       if (activeMarket && !marketMatch(s)) return false;
       // "Didn't update" filter, toggled from the sync banner: keep only the cards the last
@@ -1093,24 +1078,6 @@ function PortfolioPageContent() {
         if (uptimeFilter === "issues" && st !== "down" && st !== "degraded") return false;
         if (uptimeFilter === "down" && st !== "down") return false;
         if (uptimeFilter === "up" && st !== "up") return false;
-      }
-      // Portfolio dimension filters work on domain/position, so they apply to every engine.
-      if (filterText.trim() && filterText !== "__longtail__") {
-        const txt = filterText.trim().toLowerCase();
-        if (filterDimension === "country") {
-          // Match the resolved market (override + ccTLD), falling back to the TLD as a textual
-          // hint — so "gr" finds both a `.gr` domain and a `.com` site whose market is set to gr.
-          const m = marketOf(s);
-          const tld = domain.split(".").pop() ?? "";
-          if (!(m === txt || tld.includes(txt))) return false;
-        } else if (filterDimension === "query" || filterDimension === "page") {
-          if (!domain.includes(txt)) return false;
-        }
-      }
-      // Long Tail preset on portfolio: filter sites where avg position > 10 (tail traffic proxy)
-      if (filterDimension === "query" && filterText === "__longtail__") {
-        const pos = s.summary?.position?.value ?? 0;
-        if (pos > 0 && pos <= 10) return false;
       }
       return true;
     })
@@ -1340,25 +1307,6 @@ function PortfolioPageContent() {
   );
 
   // Filter dropdown
-  const filterDims = [
-    { v: "query"   as const, l: t("filterQuery"),   i: <Search size={13}/> },
-    { v: "page"    as const, l: t("filterPage"),    i: <FileText size={13}/> },
-    { v: "country" as const, l: t("filterCountry"), i: <Globe size={13}/> },
-    { v: "device"  as const, l: t("filterDevice"),  i: <Monitor size={13}/> },
-  ];
-  const filterPlaceholders: Record<string, string> = {
-    query:   "e.g. casino, shop…",
-    page:    "e.g. /blog, /product…",
-    country: "e.g. gr, de, com…",
-    device:  "",
-  };
-  const deviceOptions = [
-    { v: "all",     l: t("all") },
-    { v: "mobile",  l: t("deviceMobile") },
-    { v: "desktop", l: t("deviceDesktop") },
-    { v: "tablet",  l: t("deviceTablet") },
-  ];
-
   const FilterDd = (
     <Dropdown align="right" trigger={
       <button style={tbBtn(activeFilterCount > 0)}>
@@ -1370,54 +1318,6 @@ function PortfolioPageContent() {
         )}
       </button>
     }>
-      {/* Dimension filters */}
-      {ms(t("filter"))}
-      {filterDims.map(({ v, l, i }) => (
-        <button key={v} style={mi(filterDimension === v)} onClick={() => {
-          if (filterDimension === v) { setFilterDimension(null); setFilterText(""); }
-          else { setFilterDimension(v); setFilterText(""); }
-        }}>
-          {i} {l}
-          {filterDimension === v && <Check size={12} style={{ marginLeft: "auto" }} />}
-        </button>
-      ))}
-
-      {/* Text input for Query / Page / Country */}
-      {filterDimension && filterDimension !== "device" && (
-        <div style={{ padding: "4px 14px 10px" }}>
-          <input
-            autoFocus
-            value={filterText}
-            onChange={e => setFilterText(e.target.value)}
-            placeholder={filterPlaceholders[filterDimension]}
-            style={{ width: "100%", padding: "7px 10px", borderRadius: "8px", border: "1px solid var(--color-border)", background: "var(--color-bg-secondary)", color: "var(--color-text-primary)", fontSize: "12px", outline: "none", boxSizing: "border-box" }}
-          />
-        </div>
-      )}
-
-      {/* Device pills */}
-      {filterDimension === "device" && (
-        <div style={{ padding: "4px 14px 10px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
-          {deviceOptions.map(({ v, l }) => (
-            <button key={v} onClick={() => setFilterText(v === "all" ? "" : v)} style={{ padding: "4px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 500, cursor: "pointer", border: `1px solid ${filterText === (v === "all" ? "" : v) ? "#3B82F6" : "var(--color-border)"}`, background: filterText === (v === "all" ? "" : v) ? "rgba(59,130,246,0.1)" : "transparent", color: filterText === (v === "all" ? "" : v) ? "#3B82F6" : "var(--color-text-secondary)" }}>
-              {l}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {md}{ms(t("brandedQueries"))}
-      <div style={{ padding: "6px 14px 10px", display: "flex", gap: "6px" }}>
-        {(["all", "branded", "nonbranded"] as BrandedFilter[]).map(v => {
-          const lbl = v === "all" ? t("all") : v === "branded" ? `✦ ${t("branded")}` : `◎ ${t("nonBranded")}`;
-          return (
-            <button key={v} onClick={() => setBranded(v)} style={{ padding: "4px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 500, cursor: "pointer", border: `1px solid ${branded === v ? "#3B82F6" : "var(--color-border)"}`, background: branded === v ? "rgba(59,130,246,0.1)" : "transparent", color: branded === v ? "#3B82F6" : "var(--color-text-secondary)" }}>
-              {lbl}
-            </button>
-          );
-        })}
-      </div>
-
       {/* Tag filter section — only shown when user has tags */}
       {(() => {
         const allTags = [...new Set(Object.values(siteTags).flat())].sort();
@@ -1483,7 +1383,7 @@ function PortfolioPageContent() {
         );
       })()}
 
-      {/* Uptime status filter — pills like the branded row, from the live badge map. */}
+      {/* Uptime status filter — pills, from the live badge map. */}
       {(() => {
         const counts = { down: 0, degraded: 0, up: 0 };
         for (const s of sites) {
@@ -1522,21 +1422,11 @@ function PortfolioPageContent() {
         );
       })()}
 
-      {md}{ms(t("presetFilters"))}
-      <button style={mi(filterDimension === "query" && filterText === "?")}
-        onClick={() => { setFilterDimension("query"); setFilterText("?"); }}>
-        <Search size={13}/> {t("peopleAlsoAsk")}
-      </button>
-      <button style={mi(filterDimension === "query" && filterText === "__longtail__")}
-        onClick={() => { setFilterDimension("query"); setFilterText("__longtail__"); }}>
-        <FileText size={13}/> {t("longTailKeywords")}
-      </button>
-
       {/* Reset */}
       {activeFilterCount > 0 && (
         <>
           {md}
-          <button style={{ ...mi(), color: "#EF4444" }} onClick={() => { setBranded("all"); setFilterDimension(null); setFilterText(""); setActiveTag(null); setActiveMarket(null); setUptimeFilter("all"); setSyncFailedOnly(false); }}>
+          <button style={{ ...mi(), color: "#EF4444" }} onClick={() => { setActiveTag(null); setActiveMarket(null); setUptimeFilter("all"); setSyncFailedOnly(false); }}>
             <X size={13}/> Reset filters
           </button>
         </>
@@ -2124,18 +2014,6 @@ function PortfolioPageContent() {
             <FilterChip
               label={`⚠ ${t("dashFilterSyncFailed")}: ${syncFailedHosts.length > 0 ? syncFailedSet.size : syncStaleIds.size}`}
               onRemove={() => setSyncFailedOnly(false)}
-            />
-          )}
-          {branded !== "all" && (
-            <FilterChip
-              label={branded === "branded" ? `✦ ${t("branded")}` : `◎ ${t("nonBranded")}`}
-              onRemove={() => setBranded("all")}
-            />
-          )}
-          {filterDimension && filterText.trim() && (
-            <FilterChip
-              label={`${filterDimension}: ${filterText.trim()}`}
-              onRemove={() => { setFilterDimension(null); setFilterText(""); }}
             />
           )}
           {uptimeFilter !== "all" && (
