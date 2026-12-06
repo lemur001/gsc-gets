@@ -848,7 +848,7 @@
   "rankErrNetwork": "Network error; no result this time",
   "rankErrGeneric": "This check failed; try again later",
   "rankNotFound": "not in top",
-  "rankTrack": "Track position",
+  "rankTrack": "Track this query daily in Rankings → Rank Tracker",
   "rankUntrack": "Tracked in Rank Tracker. Click to stop tracking.",
   "rankTracked": "Tracked",
   "rankDeleteConfirm": "Stop tracking this keyword?",

@@ -161,8 +161,35 @@ export function updateDays(u: AlgoUpdate): number | null {
  * together, which core and spam updates regularly do.
  */
 export function algoChartLabel(u: AlgoUpdate): string {
-  const days = updateDays(u);
-  return days ? `${u.name} · ${days}d` : u.name;
+  // Just when: the line's colour already says which kind (legend under the chart), the shaded
+  // band already shows how long it ran, and both are in the hover text.
+  const m = /^([A-Za-z]{3})[A-Za-z]* (\d{4})/.exec(u.name);
+  if (m) return `${m[1]} '${m[2].slice(2)}`;
+  const d = new Date(`${u.date}T12:00:00Z`);
+  return `${d.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })} '${String(d.getUTCFullYear()).slice(2)}`;
+}
+
+/**
+ * Two label rows, so updates close together on the axis do not print over each other. `axis` is
+ * the chart's x labels in order. A marker on the same point as an earlier one gets no label of
+ * its own (its line still draws; both are in the hover text of the first).
+ */
+export function layoutAlgoLabels<T extends { x: string }>(markers: T[], axis: string[]): (T & { row: 0 | 1 | null })[] {
+  const at = new Map(axis.map((label, i) => [label, i] as const));
+  const gap = Math.max(1, Math.round(axis.length * 0.08));
+  const last: [number, number] = [-Infinity, -Infinity];
+  const out: (T & { row: 0 | 1 | null })[] = [];
+  let prevIdx = -1;
+  const sorted = [...markers].sort((a, b) => (at.get(a.x) ?? 0) - (at.get(b.x) ?? 0));
+  for (const m of sorted) {
+    const idx = at.get(m.x) ?? 0;
+    if (idx === prevIdx) { out.push({ ...m, row: null }); continue; }
+    prevIdx = idx;
+    const row: 0 | 1 = idx - last[0] >= gap ? 0 : idx - last[1] >= gap ? 1 : (last[0] <= last[1] ? 0 : 1);
+    last[row] = idx;
+    out.push({ ...m, row });
+  }
+  return out;
 }
 
 /** Days on each side of a rollout used to judge its effect, and the minimum worth judging on. */

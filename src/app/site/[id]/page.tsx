@@ -22,7 +22,7 @@ import UptimePanel from "@/components/uptime/UptimePanel";
 import IndexAutoPanel from "@/components/IndexAutoPanel";
 import {
   ALGO_UPDATES, ALGO_UPDATE_COLORS, snapToChartLabel, snapBackToChartLabel, updateEnd,
-  algoChartLabel, algoImpact, withNeighbours, algoUpdateSummary, algoUpdateUrl, type AlgoImpactResult,
+  algoChartLabel, layoutAlgoLabels, algoImpact, withNeighbours, algoUpdateSummary, algoUpdateUrl, type AlgoImpactResult,
   type AlgoUpdate, type AlgoUpdateType,
 } from "@/lib/algoUpdates";
 import { buildCandleRows, type MetricCandle } from "@/lib/chartCandles";
@@ -402,9 +402,10 @@ function DataTable({ title, rows, blur = false, csvFilename, onTrack, tracked, c
               <td style={{ padding: "8px 8px 8px 0", color: "var(--color-text-primary)", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {onTrack && (
                   tracked?.has(r.label.toLowerCase()) ? (
-                    <span title={t("rankTracked")} style={{ display: "inline-flex", marginRight: "6px", color: "#10B981", verticalAlign: "middle" }}>
+                    <button onClick={() => onTrack(r.label)} title={t("rankUntrack")}
+                      style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "18px", height: "18px", marginRight: "6px", borderRadius: "4px", border: "none", background: "none", color: "#10B981", cursor: "pointer", verticalAlign: "middle", padding: 0 }}>
                       <BookmarkCheck size={13} />
-                    </span>
+                    </button>
                   ) : (
                     <button onClick={() => onTrack(r.label)} title={t("rankTrack")}
                       style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "18px", height: "18px", marginRight: "6px", borderRadius: "4px", border: "1px solid var(--color-border)", background: "none", color: "var(--color-text-secondary)", cursor: "pointer", fontSize: "12px", lineHeight: 1, verticalAlign: "middle", padding: 0 }}
@@ -3907,14 +3908,14 @@ function YandexIconSite({ size = 14 }: { size?: number }) {
  *
  * Recharts injects `viewBox` when a label is given as an element.
  */
-function AlgoMarkerLabel({ viewBox, text, impact, color, title, href }: {
+function AlgoMarkerLabel({ viewBox, text, impact, color, title, href, row = 0 }: {
   viewBox?: { x?: number; y?: number }; text: string; impact: AlgoImpactResult;
-  color: string; title: string; href: string;
+  color: string; title: string; href: string; row?: 0 | 1;
 }) {
   const x = viewBox?.x ?? 0;
   // 6px above the plot area rather than 4: the descender-free label still needs room for its
   // own height, and the chart reserves 26px of top margin when markers are shown.
-  const y = (viewBox?.y ?? 0) - 6;
+  const y = (viewBox?.y ?? 0) - 6 - row * 13;
   const pct = impact.ok ? impact.clicks : null;
   const tone = pct == null ? "" : pct > 0 ? "#10B981" : pct < 0 ? "#EF4444" : "var(--color-text-tertiary)";
   return (
@@ -3966,7 +3967,7 @@ function algoImpactTitle(name: string, range: string, impact: AlgoImpactResult, 
 }
 
 /** An update as the chart needs it: snapped to real axis labels, with its measured impact. */
-type AlgoMarker = AlgoUpdate & { x: string; x2: string | null; impact: AlgoImpactResult };
+type AlgoMarker = AlgoUpdate & { x: string; x2: string | null; impact: AlgoImpactResult; row?: 0 | 1 | null };
 
 /**
  * Rollout bands and their edges, as chart children.
@@ -3988,13 +3989,14 @@ function renderAlgoMarkers(updates: AlgoMarker[], t: (k: never) => string, label
       )}
       <ReferenceLine x={u.x} yAxisId="left"
         stroke={ALGO_UPDATE_COLORS[u.type]} strokeWidth={1.5} strokeDasharray="3 3"
-        label={!labels ? undefined :
+        label={!labels || u.row === null ? undefined :
           <AlgoMarkerLabel
             text={algoChartLabel(u)}
             impact={u.impact}
             color={ALGO_UPDATE_COLORS[u.type]}
             title={algoImpactTitle(u.name, updateEnd(u) ? `${u.date} → ${updateEnd(u)}` : u.date, u.impact, t, algoUpdateSummary(u))}
             href={algoUpdateUrl(u)}
+            row={u.row ?? 0}
           />
         } />
       {/* Closing edge, thinner and faded: the rollout end is a softer fact than its start, and
@@ -5153,7 +5155,8 @@ function WlList({ items, positive, blur, onTrack, tracked, emptyKey, link }: {
         <div key={i} style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" }}>
           {onTrack && (
             tracked?.has(x.label.toLowerCase()) ? (
-              <span title={t("rankTracked")} style={{ color: "#10B981", display: "inline-flex", flexShrink: 0 }}><BookmarkCheck size={12} /></span>
+              <button onClick={() => onTrack(x.label)} title={t("rankUntrack")}
+                style={{ color: "#10B981", display: "inline-flex", flexShrink: 0, border: "none", background: "none", padding: 0, cursor: "pointer" }}><BookmarkCheck size={12} /></button>
             ) : (
               <button onClick={() => onTrack(x.label)} title={t("rankTrack")}
                 style={{ width: "16px", height: "16px", borderRadius: "4px", border: "1px solid var(--color-border)", background: "none", color: "var(--color-text-secondary)", cursor: "pointer", fontSize: "11px", lineHeight: 1, padding: 0, flexShrink: 0 }}>+</button>
@@ -5655,7 +5658,9 @@ export default function SitePage({
   // labels, or every ReferenceLine would miss the data and be dropped silently. The impact
   // measurement above stays on daily rows: it is data, not presentation.
   const algoMarkersForMode = useMemo(() => {
-    if (!candleMode) return visibleAlgoUpdates;
+    if (!candleMode) {
+      return layoutAlgoLabels(visibleAlgoUpdates, (siteData?.chartData ?? []).map((p: { date: string }) => p.date));
+    }
     const chart = candleData as unknown as { date: string; dateIso: string }[];
     const out: typeof visibleAlgoUpdates = [];
     for (const u of visibleAlgoUpdates) {
@@ -5665,8 +5670,8 @@ export default function SitePage({
       const x2raw = endIso ? snapBackToChartLabel(chart, endIso) : null;
       out.push({ ...u, x, x2: x2raw && x2raw !== x ? x2raw : null });
     }
-    return out;
-  }, [candleMode, visibleAlgoUpdates, candleData]);
+    return layoutAlgoLabels(out, chart.map(p => p.date));
+  }, [candleMode, visibleAlgoUpdates, candleData, siteData]);
 
   // ── Operator notes: the user's own dated events (a move to a subfolder, a content refresh) ──
   // Drawn on the dashboard chart next to Google's rollouts and the purchases, because that is the
@@ -5704,30 +5709,57 @@ export default function SitePage({
   const hasChartMarkers = (googleUpdates && algoMarkersForMode.length > 0) || eventMarkersForMode.some(m => m.kind === "purchase");
 
   // ── Rank tracker: which queries are already tracked (for Track buttons) ──────
-  const [trackedKws, setTrackedKws] = useState<Set<string>>(new Set());
-  useEffect(() => {
+  // Click "+" to start tracking a query in the Rank Tracker, click the green bookmark to stop.
+  // Every tracked row id per keyword is kept (a keyword can be tracked for several locations).
+  const [trackedIds, setTrackedIds] = useState<Map<string, string[]>>(new Map());
+  const trackedKws = useMemo(() => new Set(trackedIds.keys()), [trackedIds]);
+  const loadTracked = useCallback(() => {
     if (!siteDbId || readOnly) return;
     fetch(getUrl(`/api/rank/keywords?siteId=${encodeURIComponent(siteDbId)}`))
       .then(r => r.json())
       .then(d => {
-        if (Array.isArray(d.keywords)) setTrackedKws(new Set(d.keywords.map((k: { keyword?: string }) => String(k.keyword).toLowerCase())));
+        if (!Array.isArray(d.keywords)) return;
+        const next = new Map<string, string[]>();
+        for (const k of d.keywords as { id: string; keyword?: string }[]) {
+          const kw = String(k.keyword).toLowerCase();
+          next.set(kw, [...(next.get(kw) ?? []), k.id]);
+        }
+        setTrackedIds(next);
       })
       .catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteDbId, readOnly, shareToken]);
+  useEffect(() => { loadTracked(); }, [loadTracked]);
 
   const handleTrack = (label: string) => {
     const kw = label.trim().toLowerCase();
-    if (!kw || trackedKws.has(kw) || !siteDbId) return;
-    setTrackedKws(prev => new Set(prev).add(kw));
+    if (!kw || !siteDbId) return;
+    const ids = trackedIds.get(kw);
+    if (ids) {
+      if (!ids.length) return; // still being added
+      if (!window.confirm(`Stop tracking "${label}"? Its rank history in the Rank Tracker is deleted too.`)) return;
+      setTrackedIds(prev => { const next = new Map(prev); next.delete(kw); return next; });
+      fetch("/api/rank/keywords", {
+        method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ siteId: siteDbId, ids }),
+      }).then(r => { if (!r.ok) loadTracked(); }).catch(() => loadTracked());
+      return;
+    }
+    setTrackedIds(prev => new Map(prev).set(kw, []));
     fetch("/api/rank/keywords", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ siteId: siteDbId, keywords: [kw] }),
     })
-      .then(() => fetch("/api/rank/check", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ siteId: siteDbId }),
-      }))
-      .catch(() => {});
+      .then(r => r.json())
+      .then(d => {
+        const newIds = Array.isArray(d?.ids) ? d.ids.map(String) : [];
+        if (newIds.length) setTrackedIds(prev => new Map(prev).set(kw, newIds)); else loadTracked();
+        return fetch("/api/rank/check", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ siteId: siteDbId }),
+        });
+      })
+      .catch(() => loadTracked());
   };
 
   const applyPreset = (rows: RankRow[]) => {
@@ -6061,7 +6093,7 @@ export default function SitePage({
                 }))}
               showPrev={candleData.some(r => ["clicks", "impressions", "ctr", "position"].some(k => (r[k] as MetricCandle | undefined)?.prev))}
               height={activeMetrics.size > 2 ? 360 : 300}
-              topMargin={hasChartMarkers ? 26 : 6}
+              topMargin={hasChartMarkers ? 38 : 6}
               renderMarkers={top => [
                 ...(googleUpdates ? renderAlgoMarkers(algoMarkersForMode, t as never, top) : []),
                 ...renderNoteMarkers(eventMarkersForMode),
@@ -6075,7 +6107,7 @@ export default function SitePage({
                 keeps its full height the rest of the time. */}
             <ComposedChart
               data={(aioMode ? aioChartData : chartData) as { date: string }[]}
-              margin={{ top: hasChartMarkers ? 26 : 8, right: 0, left: 0, bottom: 0 }}
+              margin={{ top: hasChartMarkers ? 38 : 8, right: 0, left: 0, bottom: 0 }}
             >
               <defs>
                 {(["clicks", "impressions", "ctr", "position"] as const).map(m => (
@@ -6123,6 +6155,19 @@ export default function SitePage({
               {renderNoteMarkers(eventMarkersForMode)}
             </ComposedChart>
           </ResponsiveContainer>
+          )}
+          {/* Which colour is which kind of Google update; only the kinds on screen. */}
+          {googleUpdates && algoMarkersForMode.length > 0 && (
+            <div style={{ display: "flex", gap: "12px", justifyContent: "flex-end", flexWrap: "wrap", marginTop: "6px", fontSize: "10px", color: "var(--color-text-tertiary)" }}>
+              {(["core", "spam", "discover", "other"] as const)
+                .filter(k => algoMarkersForMode.some(u => u.type === k))
+                .map(k => (
+                  <span key={k} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <span style={{ width: "10px", borderTop: `2px dashed ${ALGO_UPDATE_COLORS[k]}` }} />
+                    {k === "core" ? "Core update" : k === "spam" ? "Spam update" : k === "discover" ? "Discover update" : "Other update"}
+                  </span>
+                ))}
+            </div>
           )}
         </div>
         )}

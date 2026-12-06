@@ -129,12 +129,18 @@ export async function GET(req: Request) {
   const prevMap = new Map<string, typeof prevRows[0]>();
   for (const r of prevRows) prevMap.set(r.date.toISOString().split('T')[0], r);
 
+  const chartLabel = (d: Date, withYear: boolean) => {
+    const md = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    return withYear ? `${md} '${String(d.getUTCFullYear()).slice(2)}` : md;
+  };
   const chartData = currRows.map((r) => {
     const comp = prevMap.get(shiftYmd(r.date.toISOString().split('T')[0], -days));
     return {
       // DailyMetric dates are UTC midnights — label them in UTC, or west of UTC every day
       // reads as the one before.
-      date:         new Date(r.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+      // Past a year "Sep 4" occurs twice on the axis, and the chart cannot place a marker (or a
+      // tooltip) on a label that is not unique, so long windows carry the year.
+      date:         chartLabel(r.date, days > 360),
       dateIso:      new Date(r.date).toISOString().split('T')[0],
       clicks:       r.clicks,
       impressions:  r.impressions,
