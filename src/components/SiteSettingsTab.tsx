@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { ISO3_TO_ISO2 } from "@/lib/seo/market";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Settings, Sparkles, Plus, X, Copy, Check, Trash2 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import MetricsImport from "@/components/MetricsImport";
@@ -680,6 +681,65 @@ function SharedLinkSection({ siteDbId, domain }: { siteDbId: string; domain: str
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─── Main export ──────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Country (for keyword data) ───────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════
+/** Which country's search volumes are fetched for this site's keywords. Automatic by default:
+ *  the country Search Console reports most impressions from. */
+function CountrySection({ siteDbId }: { siteDbId: string }) {
+  const [state, setState] = useState<{ market: string | null; detectedMarket: string | null } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const names = useMemo(() => {
+    const dn = new Intl.DisplayNames(["en"], { type: "region" });
+    const codes = [...new Set(Object.values(ISO3_TO_ISO2))];
+    return codes
+      .map(c => { let n = c.toUpperCase(); try { n = dn.of(c.toUpperCase()) ?? n; } catch { /* keep code */ } return { code: c, name: n }; })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, []);
+  const nameOf = (c: string | null) => (c ? names.find(n => n.code === c)?.name ?? c.toUpperCase() : null);
+
+  useEffect(() => {
+    if (!siteDbId) return;
+    fetch(`/api/gsc/market?siteId=${encodeURIComponent(siteDbId)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d) setState({ market: d.market ?? null, detectedMarket: d.detectedMarket ?? null }); })
+      .catch(() => {});
+  }, [siteDbId]);
+
+  const save = (market: string) => {
+    setSaving(true);
+    fetch("/api/gsc/market", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ siteId: siteDbId, market }),
+    })
+      .then(r => r.json())
+      .then(d => { if (d?.ok) setState(s => (s ? { ...s, market: d.market ?? null } : s)); })
+      .catch(() => {})
+      .finally(() => setSaving(false));
+  };
+
+  const detected = nameOf(state?.detectedMarket ?? null);
+  return (
+    <div style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: "12px", padding: "20px 24px" }}>
+      <h3 style={{ fontSize: "15px", fontWeight: 700, color: "var(--color-text-primary)", margin: "0 0 4px" }}>Country (for keyword volumes)</h3>
+      <p style={{ fontSize: "12px", color: "var(--color-text-secondary)", lineHeight: 1.5, margin: "0 0 14px" }}>
+        Which country&apos;s search volumes and difficulty are looked up for this site&apos;s keywords.
+        Automatic uses the country Search Console shows most impressions from. Nothing else on the site changes.
+      </p>
+      <select
+        value={state?.market ?? ""}
+        disabled={!state || saving}
+        onChange={e => save(e.target.value)}
+        aria-label="Country for keyword volumes"
+        style={{ padding: "7px 10px", borderRadius: "8px", border: "1px solid var(--color-border)", background: "var(--color-bg)",
+          color: "var(--color-text-primary)", fontSize: "13px", maxWidth: "100%" }}>
+        <option value="">{detected ? `Automatic — ${detected}` : "Automatic — not detected yet"}</option>
+        {names.map(n => <option key={n.code} value={n.code}>{n.name}</option>)}
+      </select>
+    </div>
+  );
+}
+
 export default function SiteSettingsTab({ domain, siteDbId }: { domain: string; siteDbId: string }) {
   const { t } = useLanguage();
 
@@ -730,6 +790,7 @@ export default function SiteSettingsTab({ domain, siteDbId }: { domain: string; 
       <ClustersSection siteDbId={siteDbId} />
       <GroupsSection siteDbId={siteDbId} />
       <SharedLinkSection siteDbId={siteDbId} domain={domain} />
+      <CountrySection siteDbId={siteDbId} />
 
       {/* The same import panel as Settings → SEO Metrics, with the target already known.
           Referring-domain exports belong to one site, and being on that site's page is the

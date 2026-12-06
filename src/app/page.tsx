@@ -76,6 +76,7 @@ type SiteRow = {
   siteId: string;
   tags?: string | null;
   market?: string | null;
+  detectedMarket?: string | null;
   archivedAt?: string | null;
   /** ISO time of this property's last successful GSC sync (not the newest metric date). */
   lastGscSyncAt?: string | null;
@@ -375,48 +376,6 @@ function MultiMetricChart({ data, activeMetrics, prevTrend = true, candles = fal
   );
 }
 
-// ─── MarketInput — two-letter market editor, mirrors TagInput's isolation ───
-function MarketInput({ initialValue, onSave, onCancel, placeholder }: {
-  initialValue: string;
-  onSave: (v: string) => void;
-  onCancel: () => void;
-  placeholder?: string;
-}) {
-  const { t } = useLanguage();
-  const [value, setValue] = useState(initialValue);
-  const valid = /^[a-z]{2}$/.test(value.trim()) || value.trim() === "";
-  return (
-    <div style={{ display: "flex", gap: "5px", alignItems: "center" }} onClick={e => e.stopPropagation()}>
-      <input
-        autoFocus
-        value={value}
-        maxLength={2}
-        onChange={e => setValue(e.target.value.toLowerCase())}
-        onKeyDown={e => {
-          if (e.key === "Enter" && valid) { e.preventDefault(); onSave(value.trim()); }
-          if (e.key === "Escape") { e.preventDefault(); onCancel(); }
-        }}
-        placeholder={placeholder || t("siteMarketAuto")}
-        style={{
-          flex: 1, minWidth: 0, width: "80px", padding: "5px 9px",
-          borderRadius: "7px", border: `1.5px solid ${valid ? "var(--color-accent-blue)" : "#ff9f0a"}`,
-          background: "var(--color-bg)", color: "var(--color-text-primary)",
-          fontSize: "13px", outline: "none", textTransform: "lowercase",
-        }}
-      />
-      <button
-        disabled={!valid}
-        onClick={e => { e.stopPropagation(); onSave(value.trim()); }}
-        style={{ padding: "5px 10px", borderRadius: "7px", border: "none", background: valid ? "var(--color-accent-blue)" : "var(--color-border)", color: "#fff", fontSize: "13px", fontWeight: 600, cursor: valid ? "pointer" : "default", flexShrink: 0 }}
-      >✓</button>
-      <button
-        onClick={e => { e.stopPropagation(); onCancel(); }}
-        style={{ padding: "5px 8px", borderRadius: "7px", border: "1px solid var(--color-border)", background: "transparent", color: "var(--color-text-secondary)", fontSize: "13px", cursor: "pointer", flexShrink: 0 }}
-      >✕</button>
-    </div>
-  );
-}
-
 // ─── TagInput — isolated component so typing doesn't re-render parent ────────
 function TagInput({ initialValue, onSave, onCancel, placeholder }: {
   initialValue: string;
@@ -679,7 +638,6 @@ function PortfolioPageContent() {
   const [editingTagSiteId, setEditingTagSiteId] = useState<string | null>(null);
   // Per-site market override, mirroring `editingTagSiteId`. The market drives which country the
   // keyword cache is filed under, so editing it is a correctness lever — not a preference.
-  const [editingMarketId, setEditingMarketId] = useState<string | null>(null);
   // Market filter chip — null = show all. Special value "__unknown__" matches sites whose market
   // cannot be resolved, the same amber set the card highlights.
   const [activeMarket, setActiveMarket] = useState<string | null>(null);
@@ -1084,7 +1042,7 @@ function PortfolioPageContent() {
 
   // Resolve a site's market the same way the card chip does: explicit override, then ccTLD, then
   // null. Kept as a helper so the filter and the totals row answer the same question the card does.
-  const marketOf = (s: SiteRow) => marketFor({ url: s.url, siteId: s.siteId, market: s.market });
+  const marketOf = (s: SiteRow) => marketFor({ url: s.url, siteId: s.siteId, market: s.market, detectedMarket: s.detectedMarket });
   // `__unknown__` is the active-market value for the amber set — sites whose market cannot be
   // resolved and which therefore file paid keyword data under the wrong country (or refuse it).
   const marketMatch = (s: SiteRow) => {
@@ -1578,7 +1536,7 @@ function PortfolioPageContent() {
       {activeFilterCount > 0 && (
         <>
           {md}
-          <button style={{ ...mi(), color: "#EF4444" }} onClick={() => { setBranded("all"); setFilterDimension(null); setFilterText(""); setActiveTag(null); setActiveMarket(null); }}>
+          <button style={{ ...mi(), color: "#EF4444" }} onClick={() => { setBranded("all"); setFilterDimension(null); setFilterText(""); setActiveTag(null); setActiveMarket(null); setUptimeFilter("all"); setSyncFailedOnly(false); }}>
             <X size={13}/> Reset filters
           </button>
         </>
@@ -1869,27 +1827,6 @@ function PortfolioPageContent() {
             />
           )}
 
-          {/* Inline market editor — two-letter ISO code, or empty to fall back to the ccTLD. */}
-          {editingMarketId === site.id && (
-            <MarketInput
-              initialValue={site.market || ""}
-              onSave={v => {
-                setEditingMarketId(null);
-                fetch("/api/gsc/market", {
-                  method: "PATCH",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ siteId: site.id, market: v }),
-                }).then(r => r.json()).then(d => {
-                  // Optimistic local update so the chip reflects the resolved market immediately,
-                  // without a full portfolio refetch. The server echoes back the effective value.
-                  if (d?.ok) setSites(prev => prev.map(s => s.id === site.id ? { ...s, market: d.market } : s));
-                }).catch(() => {});
-              }}
-              onCancel={() => setEditingMarketId(null)}
-              placeholder={t("siteMarketAuto")}
-            />
-          )}
-
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
             {/* Tags display */}
             <div style={{display:"flex",gap:"4px",flexWrap:"wrap",flex:1,minWidth:0,marginRight:"8px",alignItems:"center"}}>
@@ -1907,33 +1844,6 @@ function PortfolioPageContent() {
                   >
                     <UptimeDot badge={badge} size={7} decorative />
                     {t(`uptimeStatus_${badge.status}` as Parameters<typeof t>[0])}
-                  </span>
-                );
-              })()}
-              {(() => {
-                // The market chip: a resolved gl code (from override or ccTLD) shows muted; an
-                // unknown market shows amber, because keyword data will be filed under the wrong
-                // country — or refused outright — until a human picks one. Click opens the inline
-                // editor — the chip is the only entry point, so it must read as interactive.
-                const effective = marketFor({ url: site.url, siteId: site.siteId, market: site.market });
-                const unknown = effective === null;
-                const editing = editingMarketId === site.id;
-                return (
-                  <span
-                    title={unknown ? t("siteMarketUnknown") : `${t("siteMarket")}: ${effective.toUpperCase()} — ${t("siteMarketEdit")}`}
-                    onClick={e => { e.preventDefault(); e.stopPropagation(); setEditingMarketId(editing ? null : site.id); }}
-                    style={{
-                      fontSize: "10px", fontWeight: 700, padding: "2px 6px", borderRadius: "4px",
-                      whiteSpace: "nowrap", cursor: "pointer",
-                      textTransform: unknown ? "none" : "uppercase",
-                      background: unknown ? "rgba(255,159,10,0.16)" : "rgba(139,92,246,0.12)",
-                      color: unknown ? "#ff9f0a" : "#8B5CF6",
-                      border: unknown ? "1px dashed rgba(255,159,10,0.5)" : "1px solid transparent",
-                      outline: editing ? "1.5px solid #8B5CF6" : "none",
-                      outlineOffset: "1px",
-                    }}
-                  >
-                    {unknown ? `⚠ ${t("siteMarketSet")}` : effective}
                   </span>
                 );
               })()}
@@ -2236,6 +2146,12 @@ function PortfolioPageContent() {
                 : t("uptimeStatus_up")
               }`}
               onRemove={() => setUptimeFilter("all")}
+            />
+          )}
+          {activeMarket && (
+            <FilterChip
+              label={`${t("siteMarket")}: ${activeMarket === "__unknown__" ? t("siteMarketUnknown") : activeMarket.toUpperCase()}`}
+              onRemove={() => setActiveMarket(null)}
             />
           )}
         </div>

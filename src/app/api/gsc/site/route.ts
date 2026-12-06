@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { saveDetectedMarket, topCountry } from "@/lib/seo/marketDetect";
 import { prisma } from '@/lib/prisma';
 import { google } from 'googleapis';
 import { resolveWindow, windowDays, utcDay, shiftYmd } from '@/lib/periodWindow';
@@ -234,6 +235,13 @@ export async function GET(req: Request) {
       iPct:   pctChange(r.impressions ?? 0, prev?.impressions ?? 0),
     };
   });
+
+  // The site's country for keyword data, from rows already in hand (free). Only when the owner
+  // has not set one by hand and the stored one is missing or different.
+  if (!site.market) {
+    const top = topCountry(countryCall.rows);
+    if (top && top !== site.detectedMarket) void saveDetectedMarket(site.id, top);
+  }
 
   // ── Devices with real change % ────────────────────────────────────────────────
   const devices = deviceCall.rows.map(r => {

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { detectMissingMarkets } from "@/lib/seo/marketDetect";
 import { rawQuery, rawExec } from "@/lib/db/raw";
 import { fetchKeywordMetrics, estimateKeywordUnits, type MetricsProvider } from "@/lib/seo/metrics";
 import { isKeywordCapable, parseMetricsProvider } from "@/lib/seo/metricsPricing";
@@ -121,7 +122,7 @@ async function warmOneUser(userId: string): Promise<void> {
 
   const sites = await prisma.site.findMany({
     where: { userId, archivedAt: null },
-    select: { id: true, url: true, siteId: true, market: true },
+    select: { id: true, url: true, siteId: true, market: true, detectedMarket: true },
   });
 
   const cutoff = new Date();
@@ -198,6 +199,9 @@ async function tick() {
       // This is money leaving a specific person's budget on a timer; the log has to say whose.
       const captureBodies = await resolveCaptureBodies(u.id);
       await withCallContext({ userId: u.id, feature: "warmup-cron", captureBodies }, async () => {
+        // Free and independent of the paid warm-up being switched on: keeps each site's country
+        // (from its top Search Console country) filled in, at most one call per site a month.
+        await detectMissingMarkets(u.id).catch(() => 0);
         try { await warmOneUser(u.id); }
         catch (e) { console.warn(`[warmup-cron] user ${u.id} failed:`, e); }
       });

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { detectMissingMarkets } from "@/lib/seo/marketDetect";
 import { workspaceUserId } from "@/lib/team/workspace";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma";
@@ -66,9 +67,10 @@ export async function POST(req: Request) {
     where.id = String(b.siteId);
   }
 
+  await detectMissingMarkets(userId).catch(() => 0);
   const sites = await prisma.site.findMany({
     where,
-    select: { id: true, url: true, siteId: true, market: true, tags: true },
+    select: { id: true, url: true, siteId: true, market: true, detectedMarket: true, tags: true },
   });
 
   const tag = String(b.tag ?? "").trim().toLowerCase();

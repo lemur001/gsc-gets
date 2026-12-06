@@ -11,6 +11,20 @@ import { marketFor } from "@/lib/seo/market";
 // An empty string clears the column rather than storing "". The distinction matters: a cleared
 // market falls back to whatever the ccTLD implies, which for `foo.gr` is Greece and for `foo.com`
 // is nothing at all. Storing an empty string would look like an answer while meaning the opposite.
+// GET /api/gsc/market?siteId=…  → { market, detectedMarket, effective }
+export async function GET(req: NextRequest) {
+  const userId = await workspaceUserId();
+  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const siteId = req.nextUrl.searchParams.get("siteId") ?? "";
+  const site = await prisma.site.findFirst({ where: { id: siteId, userId } });
+  if (!site) return NextResponse.json({ error: "Site not found" }, { status: 404 });
+  return NextResponse.json({
+    market: site.market,
+    detectedMarket: site.detectedMarket,
+    effective: marketFor(site),
+  });
+}
+
 export async function PATCH(req: NextRequest) {
   const userId = await workspaceUserId("write");
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -38,6 +52,6 @@ export async function PATCH(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     market: value || null,
-    effective: marketFor({ url: site.url, siteId: site.siteId, market: value || null }),
+    effective: marketFor({ ...site, market: value || null }),
   });
 }

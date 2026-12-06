@@ -58,6 +58,8 @@ before(async () => {
     "brandedKeywords" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "market" TEXT,
+    "detectedMarket" TEXT,
+    "detectedMarketAt" DATETIME,
     "archivedAt" DATETIME,
     "pinned" BOOLEAN NOT NULL DEFAULT false,
     "hidden" BOOLEAN NOT NULL DEFAULT false,

@@ -186,8 +186,12 @@ model Site {
   // Nullable on purpose, and null does NOT mean "United States". Every keyword figure in the app
   // is priced and cached per country, so guessing the market silently writes paid data into a
   // cell nothing will read again. A ccTLD fills this in by itself; a .com/.org/.vip cannot be
-  // guessed from anything the app knows, so it stays empty and is asked for in the UI instead.
+  // guessed from the domain, so detectedMarket (below) fills the gap from Search Console data.
   market           String?
+  // The country Search Console reports most impressions from (2-letter), filled in automatically
+  // by src/lib/seo/marketDetect.ts. `market` (an owner override) wins over it.
+  detectedMarket   String?
+  detectedMarketAt DateTime?
 
   // Set when the property is no longer returned by Google's sites.list.
   // Archived sites keep all their history but are hidden from the main dashboard.
