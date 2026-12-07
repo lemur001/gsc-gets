@@ -60,6 +60,7 @@ before(async () => {
     "market" TEXT,
     "detectedMarket" TEXT,
     "detectedMarketAt" DATETIME,
+    "industry" TEXT,
     "archivedAt" DATETIME,
     "pinned" BOOLEAN NOT NULL DEFAULT false,
     "hidden" BOOLEAN NOT NULL DEFAULT false,

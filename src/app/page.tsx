@@ -46,7 +46,14 @@ type Metric = "clicks" | "impressions" | "ctr" | "position";
 type SortBy = "az" | "total" | "growth" | "growth_pct" | "decline" | "decline_imp" | "decline_pos" | "tags";
 type Comparison = "disabled" | "previous" | "yoy" | "prev_month";
 type SearchType = "web" | "discover" | "news" | "image" | "video";
-type UptimeFilter = "all" | "issues" | "down" | "up";
+type SizeFilter = "all" | "small" | "mid" | "large";
+type TrendFilter = "all" | "up" | "flat" | "down";
+/** Clicks in the selected period: under 100, 100–999, 1,000+. */
+const sizeOf = (clicks: number): Exclude<SizeFilter, "all"> => clicks >= 1000 ? "large" : clicks >= 100 ? "mid" : "small";
+/** Clicks vs the comparison period: ±10% counts as flat. */
+const trendOf = (changePct: number): Exclude<TrendFilter, "all"> => changePct > 10 ? "up" : changePct < -10 ? "down" : "flat";
+const SIZE_LABEL: Record<Exclude<SizeFilter, "all">, string> = { small: "Under 100 clicks", mid: "100–1,000 clicks", large: "1,000+ clicks" };
+const TREND_LABEL: Record<Exclude<TrendFilter, "all">, string> = { up: "▲ Growing", flat: "■ Flat", down: "▼ Declining" };
 
 // ─── Metric config ────────────────────────────────────────────────────────────
 const MC = {
@@ -76,6 +83,7 @@ type SiteRow = {
   tags?: string | null;
   market?: string | null;
   detectedMarket?: string | null;
+  industry?: string | null;
   archivedAt?: string | null;
   /** ISO time of this property's last successful GSC sync (not the newest metric date). */
   lastGscSyncAt?: string | null;
@@ -598,7 +606,22 @@ function PortfolioPageContent() {
   // does not persist either.
   const [uptimeMap, setUptimeMap] = useState<Record<string, UptimeBadge>>({});
   const [uptimeNotifyDegraded, setUptimeNotifyDegraded] = useState(false);
-  const [uptimeFilter, setUptimeFilter] = useState<UptimeFilter>("all");
+  const [activeIndustry, setActiveIndustry] = useState<string | null>(null);
+  const [sizeFilter, setSizeFilter] = useState<SizeFilter>("all");
+  const [trendFilter, setTrendFilter] = useState<TrendFilter>("all");
+  // "Similar keywords": the chosen site, and the sites sharing its top searches (id → how many).
+  const [similarTo, setSimilarTo] = useState<string | null>(null);
+  const [similarIds, setSimilarIds] = useState<Map<string, number> | null>(null);
+  useEffect(() => {
+    if (!similarTo) { setSimilarIds(null); return; }
+    let live = true;
+    setSimilarIds(null);
+    fetch(`/api/gsc/similar?siteId=${encodeURIComponent(similarTo)}`)
+      .then(r => (r.ok ? r.json() : { sites: [] }))
+      .then(d => { if (live) setSimilarIds(new Map((d.sites ?? []).map((x: { siteId: string; shared: number }) => [x.siteId, x.shared]))); })
+      .catch(() => { if (live) setSimilarIds(new Map()); });
+    return () => { live = false; };
+  }, [similarTo]);
   useEffect(() => {
     let stopped = false;
     const load = () => {
@@ -948,7 +971,10 @@ function PortfolioPageContent() {
   const activeFilterCount = [
     !!activeTag,
     !!activeMarket,
-    uptimeFilter !== "all",
+    !!activeIndustry,
+    !!similarTo,
+    sizeFilter !== "all",
+    trendFilter !== "all",
     syncFailedOnly,
   ].filter(Boolean).length;
 
@@ -1071,14 +1097,10 @@ function PortfolioPageContent() {
           : syncStaleIds.has(s.id);
         if (!keep) return false;
       }
-      // Uptime status filter: down/up strictly; "issues" = offline or slow. Sites without a
-      // monitor (no badge) survive only under "all" — not being watched is not a status.
-      if (uptimeFilter !== "all") {
-        const st = uptimeMap[s.id]?.status;
-        if (uptimeFilter === "issues" && st !== "down" && st !== "degraded") return false;
-        if (uptimeFilter === "down" && st !== "down") return false;
-        if (uptimeFilter === "up" && st !== "up") return false;
-      }
+      if (activeIndustry && (s.industry ?? "") !== activeIndustry) return false;
+      if (similarTo && s.id !== similarTo && !(similarIds?.has(s.id))) return false;
+      if (sizeFilter !== "all" && sizeOf(s.summary?.clicks?.value ?? 0) !== sizeFilter) return false;
+      if (trendFilter !== "all" && trendOf(s.summary?.clicks?.change ?? 0) !== trendFilter) return false;
       return true;
     })
     .sort((a, b) => {
@@ -1383,50 +1405,90 @@ function PortfolioPageContent() {
         );
       })()}
 
-      {/* Uptime status filter — pills, from the live badge map. */}
+      {/* Industry — set per site in its Settings tab. */}
+      {md}{ms("Industry")}
       {(() => {
-        const counts = { down: 0, degraded: 0, up: 0 };
-        for (const s of sites) {
-          const st = uptimeMap[s.id]?.status;
-          if (st === "down") counts.down++;
-          else if (st === "degraded") counts.degraded++;
-          else if (st === "up") counts.up++;
-        }
-        if (!counts.down && !counts.degraded && !counts.up) return null; // nothing watched yet
-        const pills: { v: UptimeFilter; l: string; n?: number; color: string }[] = [
-          { v: "all", l: t("uptimeFilterAll"), color: "#3B82F6" },
-          { v: "issues", l: t("uptimeFilterIssues"), n: counts.down + counts.degraded, color: "#ff9f0a" },
-          { v: "down", l: t("uptimeStatus_down"), n: counts.down, color: "#ff453a" },
-          { v: "up", l: t("uptimeStatus_up"), n: counts.up, color: "#34c759" },
-        ];
+        const counts = new Map<string, number>();
+        for (const s of sites) if (s.industry) counts.set(s.industry, (counts.get(s.industry) ?? 0) + 1);
+        if (!counts.size) return (
+          <div style={{ padding: "2px 14px 10px", fontSize: "12px", color: "var(--color-text-tertiary)", maxWidth: "260px", lineHeight: 1.4 }}>
+            None set yet. Open a site → Settings → Industry.
+          </div>
+        );
         return (
-          <>
-            {md}{ms(t("uptimeFilter"))}
-            <div style={{ padding: "4px 14px 10px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
-              {pills.map(({ v, l, n, color }) => {
-                const isActive = uptimeFilter === v;
-                return (
-                  <button key={v} onClick={() => setUptimeFilter(isActive && v !== "all" ? "all" : v)} style={{
+          <div style={{ padding: "4px 14px 10px", display: "flex", gap: "6px", flexWrap: "wrap", maxWidth: "300px" }}>
+            {[...counts.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([ind, n]) => {
+              const on = activeIndustry === ind;
+              return (
+                <button key={ind} onClick={() => setActiveIndustry(on ? null : ind)} style={{
                     padding: "4px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 500, cursor: "pointer",
-                    border: `1px solid ${isActive ? color : "var(--color-border)"}`,
-                    background: isActive ? "rgba(255,255,255,0.06)" : "transparent",
-                    color: isActive ? color : "var(--color-text-secondary)",
+                    border: `1px solid ${on ? "#3B82F6" : "var(--color-border)"}`,
+                    background: on ? "rgba(59,130,246,0.1)" : "transparent",
+                    color: on ? "#3B82F6" : "var(--color-text-secondary)",
                   }}>
-                    {l} {n != null && n > 0 && <span style={{ opacity: 0.6 }}>{n}</span>}
-                    {isActive && <span style={{ marginLeft: "5px", fontWeight: 700 }}>✓</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </>
+                  {ind} <span style={{ opacity: 0.6 }}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
         );
       })()}
+
+      {/* Similar keywords — the chosen site plus every site ranking for its top searches. */}
+      {md}{ms("Similar keywords")}
+      <div style={{ padding: "4px 14px 10px", maxWidth: "300px" }}>
+        <select value={similarTo ?? ""} onChange={e => setSimilarTo(e.target.value || null)} aria-label="Sites ranking for the same keywords as"
+          style={{ width: "100%", padding: "6px 8px", borderRadius: "8px", border: "1px solid var(--color-border)", background: "var(--color-bg-secondary)", color: "var(--color-text-primary)", fontSize: "12px" }}>
+          <option value="">Pick a site to compare…</option>
+          {[...sites].filter(s => !s.archivedAt).sort((a, b) => getDomain(a.url).localeCompare(getDomain(b.url))).map(s => (
+            <option key={s.id} value={s.id}>{getDomain(s.url)}</option>
+          ))}
+        </select>
+        <div style={{ fontSize: "11px", color: "var(--color-text-tertiary)", marginTop: "5px", lineHeight: 1.4 }}>
+          {!similarTo ? "Shows the sites that rank for the same searches."
+            : similarIds === null ? "Finding sites…"
+            : similarIds.size === 0 ? "No other site shares its keywords."
+            : `${similarIds.size} site${similarIds.size === 1 ? "" : "s"} share 3+ of its top 200 searches.`}
+        </div>
+      </div>
+
+      {/* Traffic size — clicks in the selected period. */}
+      {md}{ms("Traffic size")}
+      <div style={{ padding: "4px 14px 10px", display: "flex", gap: "6px", flexWrap: "wrap", maxWidth: "300px" }}>
+        {(["small", "mid", "large"] as const).map(v => {
+          const on = sizeFilter === v;
+          return (
+            <button key={v} onClick={() => setSizeFilter(on ? "all" : v)} style={{
+                    padding: "4px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 500, cursor: "pointer",
+                    border: `1px solid ${on ? "#3B82F6" : "var(--color-border)"}`,
+                    background: on ? "rgba(59,130,246,0.1)" : "transparent",
+                    color: on ? "#3B82F6" : "var(--color-text-secondary)",
+              }}>{SIZE_LABEL[v]}</button>
+          );
+        })}
+      </div>
+
+      {/* Traffic trend — clicks vs the comparison period. */}
+      {md}{ms("Traffic trend")}
+      <div style={{ padding: "4px 14px 10px", display: "flex", gap: "6px", flexWrap: "wrap", maxWidth: "300px" }}>
+        {(["up", "flat", "down"] as const).map(v => {
+          const on = trendFilter === v;
+          return (
+            <button key={v} onClick={() => setTrendFilter(on ? "all" : v)} title="Clicks vs the comparison period; within ±10% counts as flat" style={{
+                    padding: "4px 10px", borderRadius: "20px", fontSize: "12px", fontWeight: 500, cursor: "pointer",
+                    border: `1px solid ${on ? "#3B82F6" : "var(--color-border)"}`,
+                    background: on ? "rgba(59,130,246,0.1)" : "transparent",
+                    color: on ? "#3B82F6" : "var(--color-text-secondary)",
+              }}>{TREND_LABEL[v]}</button>
+          );
+        })}
+      </div>
 
       {/* Reset */}
       {activeFilterCount > 0 && (
         <>
           {md}
-          <button style={{ ...mi(), color: "#EF4444" }} onClick={() => { setActiveTag(null); setActiveMarket(null); setUptimeFilter("all"); setSyncFailedOnly(false); }}>
+          <button style={{ ...mi(), color: "#EF4444" }} onClick={() => { setActiveTag(null); setActiveMarket(null); setActiveIndustry(null); setSimilarTo(null); setSizeFilter("all"); setTrendFilter("all"); setSyncFailedOnly(false); }}>
             <X size={13}/> Reset filters
           </button>
         </>
@@ -2016,16 +2078,15 @@ function PortfolioPageContent() {
               onRemove={() => setSyncFailedOnly(false)}
             />
           )}
-          {uptimeFilter !== "all" && (
+          {activeIndustry && <FilterChip label={`Industry: ${activeIndustry}`} onRemove={() => setActiveIndustry(null)} />}
+          {similarTo && (
             <FilterChip
-              label={`${t("uptimeFilter")}: ${
-                uptimeFilter === "issues" ? t("uptimeFilterIssues")
-                : uptimeFilter === "down" ? t("uptimeStatus_down")
-                : t("uptimeStatus_up")
-              }`}
-              onRemove={() => setUptimeFilter("all")}
+              label={`Similar keywords to ${getDomain(sites.find(x => x.id === similarTo)?.url ?? "")}`}
+              onRemove={() => setSimilarTo(null)}
             />
           )}
+          {sizeFilter !== "all" && <FilterChip label={SIZE_LABEL[sizeFilter]} onRemove={() => setSizeFilter("all")} />}
+          {trendFilter !== "all" && <FilterChip label={TREND_LABEL[trendFilter]} onRemove={() => setTrendFilter("all")} />}
           {activeMarket && (
             <FilterChip
               label={`${t("siteMarket")}: ${activeMarket === "__unknown__" ? t("siteMarketUnknown") : activeMarket.toUpperCase()}`}

@@ -682,6 +682,51 @@ function SharedLinkSection({ siteDbId, domain }: { siteDbId: string; domain: str
 // ─── Main export ──────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
 // ═══════════════════════════════════════════════════════════════════════════════
+// ─── Industry ─────────────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════
+/** The client's industry, for the dashboard's Industry filter. Suggests industries already used. */
+function IndustrySection({ siteDbId }: { siteDbId: string }) {
+  const [value, setValue] = useState("");
+  const [saved, setSaved] = useState("");
+  const [all, setAll] = useState<string[]>([]);
+  useEffect(() => {
+    if (!siteDbId) return;
+    fetch(`/api/gsc/industry?siteId=${encodeURIComponent(siteDbId)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d) { setValue(d.industry ?? ""); setSaved(d.industry ?? ""); setAll(d.all ?? []); } })
+      .catch(() => {});
+  }, [siteDbId]);
+  const save = () => {
+    if (value.trim() === saved) return;
+    fetch("/api/gsc/industry", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ siteId: siteDbId, industry: value }),
+    })
+      .then(r => r.json())
+      .then(d => { if (d?.ok) { setValue(d.industry ?? ""); setSaved(d.industry ?? ""); } })
+      .catch(() => {});
+  };
+  return (
+    <div style={{ background: "var(--color-card)", border: "1px solid var(--color-border)", borderRadius: "12px", padding: "20px 24px" }}>
+      <h3 style={{ fontSize: "15px", fontWeight: 700, color: "var(--color-text-primary)", margin: "0 0 4px" }}>Industry</h3>
+      <p style={{ fontSize: "12px", color: "var(--color-text-secondary)", lineHeight: 1.5, margin: "0 0 14px" }}>
+        Group this client with others in the same industry. The dashboard&apos;s Filter menu can then show one industry at a time.
+      </p>
+      <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+        <input list={`industries-${siteDbId}`} value={value} placeholder="e.g. Decks"
+          onChange={e => setValue(e.target.value)} onBlur={save}
+          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); save(); } }}
+          aria-label="Industry"
+          style={{ padding: "7px 10px", borderRadius: "8px", border: "1px solid var(--color-border)", background: "var(--color-bg)",
+            color: "var(--color-text-primary)", fontSize: "13px", width: "240px", maxWidth: "100%" }} />
+        <datalist id={`industries-${siteDbId}`}>{all.map(i => <option key={i} value={i} />)}</datalist>
+        {value.trim() !== saved && <span style={{ fontSize: "12px", color: "var(--color-text-secondary)" }}>Press Enter to save</span>}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // ─── Country (for keyword data) ───────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
 /** Which country's search volumes are fetched for this site's keywords. Automatic by default:
@@ -790,6 +835,7 @@ export default function SiteSettingsTab({ domain, siteDbId }: { domain: string; 
       <ClustersSection siteDbId={siteDbId} />
       <GroupsSection siteDbId={siteDbId} />
       <SharedLinkSection siteDbId={siteDbId} domain={domain} />
+      <IndustrySection siteDbId={siteDbId} />
       <CountrySection siteDbId={siteDbId} />
 
       {/* The same import panel as Settings → SEO Metrics, with the target already known.

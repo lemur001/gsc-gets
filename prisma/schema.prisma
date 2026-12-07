@@ -192,6 +192,8 @@ model Site {
   // by src/lib/seo/marketDetect.ts. `market` (an owner override) wins over it.
   detectedMarket   String?
   detectedMarketAt DateTime?
+  // Which industry the client is in (free text, e.g. "Decks"), to filter the dashboard by it.
+  industry         String?
 
   // Set when the property is no longer returned by Google's sites.list.
   // Archived sites keep all their history but are hidden from the main dashboard.
